@@ -2,7 +2,7 @@
   "metadata": {
     "display_name": "Local Desktop Computer Use",
     "short_desc": "Safely control your local desktop in WebChat via natural language and cua-driver.",
-    "desc": "Desktop Computer Use plugin for local AstrBot WebChat bridging cua-driver, supporting natural-language invocation, Approval/Full Access mode switching, and DeepSeek V4."
+    "desc": "Control your desktop from AstrBot WebChat with app approvals or Full Access. Supports DeepSeek and GPT models from OpenAI Subscribe."
   },
   "pages": {
     "control": {
@@ -83,7 +83,7 @@
     },
     "approval_timeout_seconds": {
       "description": "Approval timeout (seconds)",
-      "hint": "Max seconds to wait for an admin click on the WebChat approval card in Approval Mode."
+      "hint": "The card disables its buttons and denies the request at expiry. Reopening the chat keeps the original deadline."
     },
     "cua_driver_command": {
       "description": "cua-driver binary path (optional)",
@@ -91,19 +91,19 @@
     },
     "model_profile": {
       "description": "Model adapter profile",
-      "hint": "DeepSeek V4.1-Flash first, extensible to other multimodal models."
+      "hint": "GPT models from OpenAI Subscribe use gpt automatically. Other models use this setting, which defaults to deepseek."
     },
     "coordinate_mode": {
       "description": "Coordinate mode",
-      "hint": "auto follows the model profile default; image_pixels uses returned image pixels; normalized_1000 uses a 0-1000 grid."
+      "hint": "Auto uses screenshot pixels for DeepSeek and GPT, and a 0–1000 grid for Gemini. A manual selection takes precedence."
     },
     "screenshot_max_edge": {
       "description": "Screenshot pre-scale max edge (px)",
-      "hint": "Pre-scales screenshots before sending to the LLM to avoid double-resizing coordinate drift."
+      "hint": "Screenshots also respect AstrBot and model limits. Coordinates refer to the image sent to the model."
     },
     "send_screenshot_to_chat": {
       "description": "Send screenshots to WebChat",
-      "hint": "Also sends observation screenshots to the WebChat conversation for live supervision."
+      "hint": "Show a screenshot preview in this chat. Vision models still receive the screenshot when previews are off."
     },
     "blocked_apps": {
       "description": "Blocked applications",

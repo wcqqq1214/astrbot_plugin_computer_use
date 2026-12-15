@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -13,73 +14,74 @@ CoordinateMode = Literal["image_pixels", "normalized_1000"]
 
 
 @dataclass(frozen=True)
-class ScaledImage:
-    """Screenshot image ready for LLM consumption with exact coordinate scale factors."""
+class ImageGeometry:
+    """Mapping between the driver's capture and the image the model sees."""
 
-    base64_data: str
-    mime_type: str
     orig_width: int
     orig_height: int
     width: int
     height: int
-    scale_x: float
-    scale_y: float
+
+    @property
+    def scale_x(self) -> float:
+        return self.orig_width / self.width
+
+    @property
+    def scale_y(self) -> float:
+        return self.orig_height / self.height
+
+
+@dataclass(frozen=True)
+class ScaledImage:
+    """Encoded screenshot with geometry that can be cached separately."""
+
+    base64_data: str
+    mime_type: str
+    geometry: ImageGeometry
 
 
 def prepare_screenshot(
     raw_bytes_or_b64: bytes | str,
     *,
     max_edge: int = 1280,
-    prefer_jpeg: bool = False,
-    jpeg_quality: int = 85,
+    max_bytes: int,
 ) -> ScaledImage:
-    """Decode a PNG/JPEG screenshot and downscale if it exceeds ``max_edge``.
+    """Fit the screenshot to the model's limits before reporting its dimensions.
 
-    Pre-scaling to ``<= max_edge`` ensures AstrBot's ToolLoopAgentRunner does not
-    compress the image again and inject approximate scale-multiplier warnings.
+    Args:
+        raw_bytes_or_b64: PNG or JPEG from cua-driver.
+        max_edge: Longest edge in pixels.
+        max_bytes: Exclusive byte limit for model input.
+
+    Returns:
+        The encoded screenshot and the scale back to driver coordinates.
     """
     if isinstance(raw_bytes_or_b64, str):
-        payload = raw_bytes_or_b64
-        if payload.startswith("data:image") and "," in payload:
-            payload = payload.split(",", 1)[1]
-        raw_bytes = base64.b64decode(payload)
+        data = base64.b64decode(raw_bytes_or_b64.split(",", 1)[-1])
     else:
-        raw_bytes = bytes(raw_bytes_or_b64)
+        data = raw_bytes_or_b64
 
-    with Image.open(io.BytesIO(raw_bytes)) as img:
-        orig_w, orig_h = img.size
-        target_w, target_h = orig_w, orig_h
-        max_dim = max(orig_w, orig_h)
-        if max_edge > 0 and max_dim > max_edge:
-            ratio = max_edge / max_dim
-            target_w = max(1, round(orig_w * ratio))
-            target_h = max(1, round(orig_h * ratio))
+    with Image.open(io.BytesIO(data)) as img:
+        original = img.size
+        size = original
+        mime = Image.MIME[img.format]
+        if max(size) > max_edge or len(data) >= max_bytes:
+            with img.convert("RGB") as preview:
+                mime = "image/jpeg"
+                while True:
+                    preview.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+                    size = preview.size
+                    out = io.BytesIO()
+                    preview.save(out, format="JPEG", quality=85, optimize=True)
+                    data = out.getvalue()
+                    if len(data) < max_bytes:
+                        break
+                    max_edge = int(max(size) * math.sqrt(max_bytes / len(data)) * 0.95)
 
-        if (target_w, target_h) != (orig_w, orig_h):
-            resized = img.resize((target_w, target_h), Image.Resampling.LANCZOS)
-        else:
-            resized = img.copy()
-
-        out = io.BytesIO()
-        if prefer_jpeg:
-            if resized.mode in ("RGBA", "LA", "P"):
-                resized = resized.convert("RGB")
-            resized.save(out, format="JPEG", quality=max(30, min(95, jpeg_quality)))
-            mime = "image/jpeg"
-        else:
-            resized.save(out, format="PNG", optimize=True)
-            mime = "image/png"
-
-    encoded = base64.b64encode(out.getvalue()).decode("ascii")
     return ScaledImage(
-        base64_data=encoded,
+        base64_data=base64.b64encode(data).decode("ascii"),
         mime_type=mime,
-        orig_width=orig_w,
-        orig_height=orig_h,
-        width=target_w,
-        height=target_h,
-        scale_x=orig_w / target_w if target_w else 1.0,
-        scale_y=orig_h / target_h if target_h else 1.0,
+        geometry=ImageGeometry(*original, *size),
     )
 
 
@@ -88,7 +90,7 @@ def map_coordinates(
     y: float,
     *,
     coord_mode: CoordinateMode,
-    scaled: ScaledImage | None,
+    scaled: ImageGeometry | None,
 ) -> tuple[float, float]:
     """Map model-supplied coordinates back into the driver's screenshot pixel space."""
     if scaled is None:

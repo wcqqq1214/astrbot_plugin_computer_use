@@ -16,7 +16,7 @@ from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 from .src.approval import ApprovalManager
 from .src.audit import AuditLogger
 from .src.driver.cua_driver import CuaDriver
-from .src.model_profile import resolve_profile
+from .src.model_profile import PROFILE_KEY, resolve_profile
 from .src.policy import PolicyEngine
 from .src.tools import (
     COMPUTER_USE_TOOL_NAMES,
@@ -99,13 +99,6 @@ class ComputerUsePlugin(Star):
             ) from exc
         return resolved
 
-    def _is_turn_eligible(self, event: AstrMessageEvent) -> bool:
-        self._sync_policy()
-        return self.policy.check_gate(
-            platform_name=event.get_platform_name(),
-            is_admin=getattr(event, "role", "member") == "admin",
-        ).allowed
-
     @filter.on_llm_request()
     async def filter_tools_and_inject_prompt(
         self, event: AstrMessageEvent, request: ProviderRequest
@@ -150,10 +143,25 @@ class ComputerUsePlugin(Star):
             )
             return
 
-        profile, coord_mode = resolve_profile(
-            str(self.config.get("model_profile", "deepseek")),
-            str(self.config.get("coordinate_mode", "auto")),
+        selected = event.get_extra("selected_provider")
+        provider = (
+            self.context.get_provider_by_id(selected)
+            if selected
+            else await self.context.get_using_provider_async(
+                umo=event.unified_msg_origin
+            )
         )
+        profile_name = self.config.get("model_profile", "deepseek")
+        if provider and provider.provider_config.get("type") == "OpenAI Subscribe":
+            model = (
+                request.model
+                or event.get_extra("selected_model")
+                or provider.get_model()
+            )
+            if model.lower().startswith("gpt-"):
+                profile_name = "gpt"
+        profile = resolve_profile(profile_name, self.config.get("coordinate_mode"))
+        event.set_extra(PROFILE_KEY, profile)
         trusted = self.policy.trusted_apps(event.unified_msg_origin)
         blocked = sorted(self.policy.blocked_apps())
         request.system_prompt = (
@@ -164,8 +172,7 @@ class ComputerUsePlugin(Star):
             "permissions/status, switch `permission_mode` (`approval` vs `full_access`), "
             "revoke trust for an app, or stop desktop control.\n"
             + f"Permission mode: `{self.policy.permission_mode}`.\n"
-            + f"Active coordinate mode: `{coord_mode}`.\n"
-            + f"Session trusted apps: {', '.join(trusted) if trusted else '(none yet; approval card will prompt on first access)'}.\n"
+            + f"Session trusted apps: {', '.join(trusted) if trusted else '(none)'}.\n"
             + f"Blocked apps: {', '.join(blocked) if blocked else '(none)'}.\n"
             + "</local_computer_use>\n"
         )

@@ -8,6 +8,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,6 +41,7 @@ from astrbot_plugin_computer_use.src.tools import COMPUTER_USE_TOOL_NAMES
 class _StubDriver:
     def __init__(self) -> None:
         self.clicks: list[dict] = []
+        self.snapshot_id = 0
         self.stopped = False
 
     async def start(self) -> None:
@@ -79,6 +81,7 @@ class _StubDriver:
 
     async def observe(self, **kwargs) -> dict:
         _ = kwargs
+        self.snapshot_id += 1
         buf = io.BytesIO()
         Image.new("RGB", (800, 600), color=(30, 60, 90)).save(buf, format="PNG")
         return {
@@ -94,7 +97,10 @@ class _StubDriver:
                 "app_name": "Notes",
                 "pid": 123,
                 "window_id": 456,
-                "snapshot_id": "s00000001",
+                "snapshot_id": f"s{self.snapshot_id:08d}",
+                "invalidated_snapshot_ids": [f"s{self.snapshot_id - 1:08d}"]
+                if self.snapshot_id > 1
+                else [],
                 "capture_id": "cap_1",
                 "tree_markdown": "[1] Button 'Save'",
             },
@@ -131,7 +137,11 @@ class _DummyContext(Context):
         self._web_apis: list[tuple] = []
         self._config = {"language": "zh-CN"}
         self._tmp_dir = tmp_dir
-        self.provider_manager = SimpleNamespace(llm_tools=self._tool_mgr)
+        self.provider_manager = SimpleNamespace(llm_tools=self._tool_mgr, inst_map={})
+        self.current_provider = None
+
+    async def get_using_provider_async(self, umo):
+        return self.current_provider
 
     def add_llm_tools(self, *tools) -> None:
         for tool in tools:
@@ -314,10 +324,15 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                         app_name="Notes",
                         x=100,
                         y=200,
+                        modifiers=["cmd"],
                     )
                 )
                 await asyncio.sleep(0)
                 self.assertEqual(len(emitted_cards), 1)
+                card_data = emitted_cards[-1][1].data
+                self.assertGreater(card_data["expires_at_ms"], time.time() * 1000)
+                summary = json.loads(card_data["args_summary"])
+                self.assertEqual(summary["modifiers"], ["cmd"])
                 await approve_latest_card("approve_app", "approved_app")
 
                 click_result = await click_task
@@ -338,6 +353,10 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertIn('"ok": true', str(token_click_result))
                 self.assertEqual(len(emitted_cards), 1)
+
+                await observe_tool.call(run_ctx, pid=123, window_id=456, since="latest")
+                stale = await click_tool.call(run_ctx, element_token="s00000001:1")
+                self.assertTrue(stale.startswith("error:"))
 
                 # 6. Elevating approval -> full_access via cu_control prompts confirmation card
                 control_tool = next(t for t in plugin._tools if t.name == "cu_control")
@@ -367,11 +386,17 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
 
                 self.assertIsNone(stub_driver.clicks[-1]["capture_id"])
                 cfg["coordinate_mode"] = "normalized_1000"
+                await plugin.filter_tools_and_inject_prompt(
+                    web_event, ProviderRequest()
+                )
                 unobserved = await click_tool.call(
                     run_ctx, pid=999, window_id=888, x=500, y=500
                 )
                 self.assertIn("cu_observe", unobserved)
                 cfg["coordinate_mode"] = "auto"
+                await plugin.filter_tools_and_inject_prompt(
+                    web_event, ProviderRequest()
+                )
                 blocked = await click_tool.call(
                     run_ctx, pid=321, window_id=654, app_name="Notes", x=10, y=20
                 )
@@ -420,6 +445,65 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(stub_driver.stopped)
             finally:
                 await plugin.terminate()
+
+    async def test_webchat_model_switch_keeps_gpt_and_deepseek_turns_separate(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = _DummyContext(Path(tmp))
+            ctx.current_provider = SimpleNamespace(
+                provider_config={"type": "OpenAI Subscribe"},
+                get_model=lambda: "gpt-5.4-mini",
+            )
+            ctx.provider_manager.inst_map["work"] = SimpleNamespace(
+                provider_config={"type": "openai_chat_completion"},
+                get_model=lambda: "deepseek-flash",
+            )
+            cfg = AstrBotConfig(
+                config_path=str(Path(tmp) / "plugin.json"),
+                schema=json.loads((PLUGIN_ROOT / "_conf_schema.json").read_text()),
+            )
+            cfg.update(
+                enabled=True,
+                permission_mode="full_access",
+                send_screenshot_to_chat=False,
+            )
+            plugin = ComputerUsePlugin(ctx, cfg)
+            self.addAsyncCleanup(plugin.terminate)
+            driver = _StubDriver()
+            plugin.tool_state.driver = driver
+            tools = {tool.name: tool for tool in plugin._tools}
+            gpt = _DummyEvent()
+            other = _DummyEvent()
+            other.set_extra("selected_provider", "work")
+            await plugin.filter_tools_and_inject_prompt(gpt, ProviderRequest())
+            await plugin.filter_tools_and_inject_prompt(other, ProviderRequest())
+            for event, expected in ((gpt, "gpt"), (other, "deepseek")):
+                run = ContextWrapper(context=AstrAgentContext(context=ctx, event=event))
+                status = json.loads(await tools["cu_control"].call(run))
+                self.assertEqual(status["model_profile"], expected)
+            ctx.provider_manager.inst_map["subscription"] = ctx.current_provider
+            ctx.current_provider = ctx.provider_manager.inst_map["work"]
+            gpt.set_extra("selected_provider", "subscription")
+            cfg["coordinate_mode"] = "normalized_1000"
+            ctx._config["provider_settings"] = {
+                "image_compress_options": {"max_size": 640}
+            }
+            req = ProviderRequest(model="gpt-5.4")
+            await plugin.filter_tools_and_inject_prompt(gpt, req)
+            self.assertIn("normalized_1000", req.system_prompt)
+            cfg["coordinate_mode"] = "auto"
+            run = ContextWrapper(context=AstrAgentContext(context=ctx, event=gpt))
+            status = json.loads(await tools["cu_control"].call(run))
+            self.assertEqual(status["model_profile"], "gpt")
+            result = await tools["cu_observe"].call(run, pid=123, window_id=456)
+            observation = json.loads(result.content[0].text)
+            self.assertEqual(observation["coordinate_mode"], "normalized_1000")
+            self.assertEqual(observation["image_size"], {"width": 640, "height": 480})
+            await tools["cu_click"].call(run, pid=123, window_id=456, x=500, y=500)
+            self.assertEqual(
+                (driver.clicks[-1]["x"], driver.clicks[-1]["y"]), (400, 300)
+            )
 
     async def test_failed_mode_save_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

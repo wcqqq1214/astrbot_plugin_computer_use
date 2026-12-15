@@ -50,7 +50,7 @@ macOS 上安装后请执行 `cua-driver permissions grant`，在 **系统设置 
 
 1. **将 WebChat 登录用户名加入管理员**：AstrBot 默认会将所有平台会话（包括 WebChat）的角色识别为 `member`。请打开 AstrBot WebUI → **配置 → 访问控制 → 管理员 ID（`admins_id`）**，填入你的 WebChat 登录用户名（默认是 `astrbot`）并保存。
 2. **开启插件总开关**：打开 **插件 → 本地桌面控制（`astrbot_plugin_computer_use`）→ 配置**，开启 `enabled`（默认关闭）并保存。
-3. **选用支持视觉与工具调用的模型**：在 AstrBot 模型配置中选用多模态工具模型（优先推荐 `deepseek-flash` / `DeepSeek-V4.1-Flash`）；若 provider 中配置了 `modalities`，请确保包含 `image`。
+3. 在 WebChat 中选择支持看图和工具调用的模型，例如 `deepseek-flash` 或 **OpenAI Subscribe** 下的 GPT。若提供商配置了 `modalities`，请包含 `image` 和 `tool_use`。
 4. **检查就绪状态与模式**：打开插件详情页 **Plugin Views → control**，顶部配置诊断卡会自动检测管理员身份、`enabled` 开关、`cua-driver` 与系统权限（未就绪项会直接列出操作步骤）；就绪后即可在 **审批模式** 与 **无审批模式（Full Access）** 之间切换，并在 WebChat 中直接用自然语言下达桌面任务。
    > 若希望模型同时具备本机终端与文件能力，可在 AstrBot 配置中将 `computer_use_runtime` 设为 `local`。
 
@@ -87,12 +87,12 @@ macOS 上安装后请执行 `cua-driver permissions grant`，在 **系统设置 
 | --- | --- | --- |
 | `enabled` | `false` | 安全总开关（默认关闭）。 |
 | `permission_mode` | `approval` | 桌面权限模式（`approval` 审批模式 / `full_access` 无审批模式）。 |
-| `approval_timeout_seconds` | `60` | 审批模式下 WebChat 审批卡等待超时时间（秒）。 |
+| `approval_timeout_seconds` | `60` | 超时后自动拒绝并禁用审批按钮，重新打开会话不会延长有效期。 |
 | `cua_driver_command` | 留空 | `cua-driver` 可执行文件路径；留空自动探测。 |
-| `model_profile` | `deepseek` | 模型适配配置（`deepseek`、`generic`、`claude`、`gemini`）。 |
+| `model_profile` | `deepseek` | OpenAI Subscribe 的 GPT 自动启用 `gpt`，其他模型按此设置选择 `deepseek`、`gpt`、`generic`、`claude` 或 `gemini`。 |
 | `coordinate_mode` | `auto` | 坐标模式（`auto`、`image_pixels`、`normalized_1000`）。 |
 | `screenshot_max_edge` | `1280` | 截图预缩放最大边长，避免被 AstrBot 二次压缩导致点歪。 |
-| `send_screenshot_to_chat` | `true` | 观察屏幕时是否同步将截图发到当前 WebChat 对话。 |
+| `send_screenshot_to_chat` | `true` | 是否在 WebChat 预览截图。关闭预览后，视觉模型仍会收到截图。 |
 | `blocked_apps` | 密码管理器/系统设置 | 绝对禁止操控的应用列表（两种模式均拦截）。 |
 | `preapproved_apps` | `[]` | 审批模式下无需弹窗即可直接信任的应用列表。 |
 | `chat_language` | `auto` | 工具提示与审批回退文本语言（`auto`、`zh-CN`、`en-US`）。 |
@@ -101,8 +101,15 @@ macOS 上安装后请执行 `cua-driver permissions grant`，在 **系统设置 
 
 插件提供 7 个收敛后的工具：`cu_control`、`cu_list_windows`、`cu_observe`、`cu_click`、`cu_type`、`cu_scroll_drag`、`cu_window_action`，优先走无障碍元素（`element_token` + 后台操作不抢焦点），画布/自定义界面再回退到截图坐标。
 
-* **DeepSeek（当前默认优先适配）**：针对 `DeepSeek-V4.1-Flash` 使用 `image_pixels` 坐标与 AX-first 工作流，并配合 AstrBot 的 `reasoning_content` 回传链路。
-* **后续扩展模型**：可在设置中切换 `model_profile`（如 `gemini` 默认映射 `normalized_1000` 0–1000 网格，`claude` / `generic` 使用像素坐标），并在 `src/model_profile.py` 中继续按模型族扩展提示词与坐标映射。
+### 通过 OpenAI Subscribe 使用 GPT
+
+用 [OpenAI 订阅登录插件](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth) 登录，在 WebChat 中选择 **OpenAI Subscribe** 下名称以 `gpt-` 开头的模型。本轮会自动使用 `gpt` 配置。截图通过 AstrBot 的工具结果传给模型，无需开启 OAuth 插件的生图功能 `image_enabled`。
+
+切回 `deepseek-flash` 后，插件继续使用 `model_profile` 设置，默认为 `deepseek`。可以让 WebChat 调用 `cu_control(action="status")` 查看本轮的模型配置和坐标模式。
+
+### 截图坐标
+
+DeepSeek、GPT、Claude 和通用配置默认使用 `image_pixels`，Gemini 默认使用 `normalized_1000`。手动指定 `coordinate_mode` 后，模型提示和实际操作都遵循该设置。插件会按 AstrBot 的图片限制缩放截图，GPT 配置另有 2048 像素的长边上限。坐标以最近一次 `cu_observe` 返回的图片为准，无需手动乘以 Retina 缩放倍数。
 
 ## 常见问题
 

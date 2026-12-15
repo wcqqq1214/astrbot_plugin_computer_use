@@ -90,6 +90,15 @@ def _extract_mcp_payload(result: Any) -> dict[str, Any]:
     }
 
 
+def _input_target(scope: str, pid: int | None, window_id: int | None) -> dict[str, Any]:
+    """Use one cua-driver target form per action."""
+    if scope == "desktop":
+        return {"target": {"kind": "desktop", "display_id": "primary"}}
+    if pid is not None and window_id is not None:
+        return {"target": {"kind": "window", "pid": pid, "window_id": window_id}}
+    return {"pid": pid, "window_id": window_id}
+
+
 def _default_session_factory(command: str):
     """Create an async context manager yielding an initialized MCP ClientSession."""
     from mcp import ClientSession, StdioServerParameters
@@ -319,12 +328,14 @@ class CuaDriver:
         self,
         *,
         app: str | None = None,
+        pid: int | None = None,
         on_screen_only: bool = True,
     ) -> dict[str, Any]:
         return await self._call_tool(
             "list_windows",
             {
                 "app": app,
+                "pid": pid,
                 "on_screen_only": on_screen_only,
                 "session": self._session_id,
             },
@@ -384,7 +395,7 @@ class CuaDriver:
         scope: str = "window",
     ) -> dict[str, Any]:
         if (
-            capture_id is None
+            element_token
             and clicks == 2
             and button == "left"
             and not modifiers
@@ -396,8 +407,6 @@ class CuaDriver:
                     "pid": pid,
                     "window_id": window_id,
                     "element_token": element_token,
-                    "x": x,
-                    "y": y,
                     "delivery_mode": delivery_mode,
                     "session": self._session_id,
                 },
@@ -416,16 +425,10 @@ class CuaDriver:
                     "session": self._session_id,
                 },
             )
-        target: dict[str, Any] | None = None
-        if scope == "desktop":
-            target = {"kind": "desktop", "display_id": "primary"}
-        elif pid is not None and window_id is not None:
-            target = {"kind": "window", "pid": pid, "window_id": window_id}
         return await self._call_tool(
             "click",
             {
-                "pid": pid,
-                "window_id": window_id,
+                **_input_target(scope, pid, window_id),
                 "element_token": element_token,
                 "x": x,
                 "y": y,
@@ -434,8 +437,6 @@ class CuaDriver:
                 "modifier": modifiers,
                 "delivery_mode": delivery_mode,
                 "capture_id": capture_id,
-                "scope": scope,
-                "target": target,
                 "session": self._session_id,
             },
         )
@@ -452,23 +453,15 @@ class CuaDriver:
         delivery_mode: str = "background",
         scope: str = "window",
     ) -> dict[str, Any]:
-        target: dict[str, Any] | None = None
-        if scope == "desktop":
-            target = {"kind": "desktop", "display_id": "primary"}
-        elif pid is not None and window_id is not None:
-            target = {"kind": "window", "pid": pid, "window_id": window_id}
         return await self._call_tool(
             "type_text",
             {
                 "text": text,
-                "pid": pid,
-                "window_id": window_id,
+                **_input_target(scope, pid, window_id),
                 "element_token": element_token,
                 "x": x,
                 "y": y,
                 "delivery_mode": delivery_mode,
-                "scope": scope,
-                "target": target,
                 "session": self._session_id,
             },
         )
@@ -487,24 +480,16 @@ class CuaDriver:
         delivery_mode: str = "background",
         scope: str = "window",
     ) -> dict[str, Any]:
-        target: dict[str, Any] | None = None
-        if scope == "desktop":
-            target = {"kind": "desktop", "display_id": "primary"}
-        elif pid is not None and window_id is not None:
-            target = {"kind": "window", "pid": pid, "window_id": window_id}
         if keys and len(keys) >= 2:
             return await self._call_tool(
                 "hotkey",
                 {
                     "keys": keys,
-                    "pid": pid,
-                    "window_id": window_id,
+                    **_input_target(scope, pid, window_id),
                     "element_token": element_token,
                     "x": x,
                     "y": y,
                     "delivery_mode": delivery_mode,
-                    "scope": scope,
-                    "target": target,
                     "session": self._session_id,
                 },
             )
@@ -514,14 +499,11 @@ class CuaDriver:
             {
                 "key": resolved_key,
                 "modifiers": modifiers,
-                "pid": pid,
-                "window_id": window_id,
+                **_input_target(scope, pid, window_id),
                 "element_token": element_token,
                 "x": x,
                 "y": y,
                 "delivery_mode": delivery_mode,
-                "scope": scope,
-                "target": target,
                 "session": self._session_id,
             },
         )
@@ -540,25 +522,17 @@ class CuaDriver:
         delivery_mode: str = "background",
         scope: str = "window",
     ) -> dict[str, Any]:
-        target: dict[str, Any] | None = None
-        if scope == "desktop":
-            target = {"kind": "desktop", "display_id": "primary"}
-        elif pid is not None and window_id is not None:
-            target = {"kind": "window", "pid": pid, "window_id": window_id}
         return await self._call_tool(
             "scroll",
             {
                 "direction": direction,
                 "amount": amount,
                 "by": by,
-                "pid": pid,
-                "window_id": window_id,
+                **_input_target(scope, pid, window_id),
                 "element_token": element_token,
                 "x": x,
                 "y": y,
                 "delivery_mode": delivery_mode,
-                "scope": scope,
-                "target": target,
                 "session": self._session_id,
             },
         )
@@ -576,11 +550,6 @@ class CuaDriver:
         delivery_mode: str = "background",
         scope: str = "window",
     ) -> dict[str, Any]:
-        target: dict[str, Any] | None = None
-        if scope == "desktop":
-            target = {"kind": "desktop", "display_id": "primary"}
-        elif pid is not None and window_id is not None:
-            target = {"kind": "window", "pid": pid, "window_id": window_id}
         return await self._call_tool(
             "drag",
             {
@@ -589,11 +558,8 @@ class CuaDriver:
                 "to_x": to_x,
                 "to_y": to_y,
                 "button": button,
-                "pid": pid,
-                "window_id": window_id,
+                **_input_target(scope, pid, window_id),
                 "delivery_mode": delivery_mode,
-                "scope": scope,
-                "target": target,
                 "session": self._session_id,
             },
         )

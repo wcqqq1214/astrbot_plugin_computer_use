@@ -14,20 +14,29 @@ from typing import Any
 
 import mcp
 from astrbot.api import FunctionTool, logger
+from astrbot.api.event import AstrMessageEvent
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runtime import get_agent_permissions
 from astrbot.core.agent.tool import ToolExecResult
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
+from astrbot.core.utils.media_utils import (
+    MODEL_IMAGE_MAX_BYTES,
+    normalize_model_image_max_size,
+)
 from mcp.types import ContentBlock
 
 from .approval import ApprovalManager
 from .audit import AuditLogger
 from .driver.base import DesktopDriver, DriverError
-from .image_utils import ScaledImage, map_coordinates, prepare_screenshot
+from .image_utils import (
+    ScaledImage,
+    map_coordinates,
+    prepare_screenshot,
+)
 from .messages import resolve_language, t
-from .model_profile import resolve_profile
+from .model_profile import PROFILE_KEY, ModelProfile, resolve_profile
 from .policy import PolicyEngine, normalize_app_name
 
 _ACTION_SCOPE = {
@@ -62,8 +71,15 @@ class DesktopToolState:
     config_getter: Any
     context_getter: Any
     mode_setter: Callable[[str], str]
-    snapshots: dict[tuple[str, str], tuple[int, int, str]] = field(default_factory=dict)
+    snapshots: dict[str, tuple[str, int, int, str]] = field(default_factory=dict)
     last_captures: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def profile_for(self, event: AstrMessageEvent) -> ModelProfile:
+        """Reuse the prompt's profile for this turn, including pending approvals."""
+        if profile := event.get_extra(PROFILE_KEY):
+            return profile
+        cfg = self.config_getter()
+        return resolve_profile(cfg.get("model_profile"), cfg.get("coordinate_mode"))
 
     async def stop(self) -> tuple[int, int]:
         """Stop all sessions and discard references owned by the old driver."""
@@ -86,15 +102,17 @@ class DesktopToolState:
     ) -> str | None:
         """Resolve the target from driver metadata before requesting consent."""
         if element_token:
-            snapshot = self.snapshots.get((umo, element_token.partition(":")[0]))
+            snapshot = self.snapshots.get(element_token.partition(":")[0])
             if not snapshot:
                 return None
-            owner_pid, owner_window, name = snapshot
+            owner_umo, owner_pid, owner_window, name = snapshot
+            if owner_umo != umo:
+                return None
             if pid not in (None, owner_pid) or window_id not in (None, owner_window):
                 return None
             return name
         if pid is not None:
-            result = await self.driver.list_windows(on_screen_only=False)
+            result = await self.driver.list_windows(pid=pid, on_screen_only=False)
             for window in result["structured"]["windows"]:
                 if window["pid"] == pid and window_id in (None, window["window_id"]):
                     return window["app_name"]
@@ -272,6 +290,7 @@ async def _preflight_and_authorize(
         )
 
     if decision == "need_approval":
+        args_summary = {k: v for k, v in args_summary.items() if v is not None}
         timeout_sec = state.policy.approval_timeout_seconds
         fallback = t(
             "approval_fallback",
@@ -383,7 +402,7 @@ async def _format_and_emit_driver_error(
 def _resolve_mapped_xy(
     state: DesktopToolState,
     *,
-    umo: str,
+    event: AstrMessageEvent,
     scope: str,
     pid: int | None,
     window_id: int | None,
@@ -392,11 +411,8 @@ def _resolve_mapped_xy(
 ) -> tuple[float | None, float | None, dict[str, Any]]:
     if x is None or y is None:
         return x, y, {}
-    cfg = state.config_getter()
-    _, coord_mode = resolve_profile(
-        cfg.get("model_profile", "deepseek"),
-        cfg.get("coordinate_mode", "auto"),
-    )
+    umo = event.unified_msg_origin
+    coord_mode = state.profile_for(event).coordinate_mode
     capture_key = f"{umo}:desktop" if scope == "desktop" else f"{umo}:{pid}:{window_id}"
     capture_info = state.last_captures.get(capture_key, {})
     if coord_mode == "normalized_1000" and not capture_info:
@@ -560,11 +576,7 @@ class CuControlTool(FunctionTool):
                 health = await self.state.driver.health_check()
             except (DriverError, OSError, RuntimeError, ValueError) as exc:
                 health = {"installed": True, "overall": "error", "error": str(exc)}
-            cfg = self.state.config_getter()
-            profile, coord_mode = resolve_profile(
-                str(cfg.get("model_profile", "deepseek")),
-                str(cfg.get("coordinate_mode", "auto")),
-            )
+            profile = self.state.profile_for(context.context.event)
             self.state.audit.record(
                 phase="submit",
                 umo=umo,
@@ -582,7 +594,7 @@ class CuControlTool(FunctionTool):
                     "pending_approvals": self.state.approval.pending_count,
                     "driver": health,
                     "model_profile": profile.name,
-                    "coordinate_mode": coord_mode,
+                    "coordinate_mode": profile.coordinate_mode,
                 }
             )
 
@@ -764,6 +776,7 @@ class CuObserveTool(FunctionTool):
             "since": since,
             "include_tree": include_tree,
             "include_screenshot": include_screenshot,
+            "max_elements": max_elements,
         }
         target_label, err = await _preflight_and_authorize(
             self.state,
@@ -779,9 +792,20 @@ class CuObserveTool(FunctionTool):
             return err
 
         cfg = self.state.config_getter()
-        max_edge = max(320, min(2560, int(cfg.get("screenshot_max_edge", 1280))))
-        send_to_chat = bool(cfg.get("send_screenshot_to_chat", True))
         umo = context.context.event.unified_msg_origin
+        profile = self.state.profile_for(context.context.event)
+        settings = (
+            self.state.context_getter().get_config(umo=umo).get("provider_settings", {})
+        )
+        limit = normalize_model_image_max_size(
+            settings.get("image_compress_options", {}).get("max_size")
+        )
+        max_edge = min(
+            max(320, int(cfg.get("screenshot_max_edge", 1280))),
+            limit,
+            2048 if profile.name == "gpt" else 2560,
+        )
+        send_to_chat = bool(cfg.get("send_screenshot_to_chat", True))
         actor = str(context.context.event.get_sender_id() or "unknown")
         started = time.monotonic()
 
@@ -797,9 +821,12 @@ class CuObserveTool(FunctionTool):
                 max_elements=max_elements,
             )
             structured = dict(resp.get("structured") or {})
+            for stale_id in structured.get("invalidated_snapshot_ids", []):
+                self.state.snapshots.pop(stale_id, None)
             snapshot_id = structured.get("snapshot_id")
-            if snapshot_id and not is_desktop:
-                self.state.snapshots[(umo, snapshot_id)] = (
+            if snapshot_id and include_tree and not is_desktop:
+                self.state.snapshots[snapshot_id] = (
+                    umo,
                     pid,
                     window_id,
                     structured.get("app_name") or target_label,
@@ -808,13 +835,14 @@ class CuObserveTool(FunctionTool):
             scaled: ScaledImage | None = None
             images = resp.get("images") or []
             if images and include_screenshot:
-                raw_img = images[0]
-                scaled = prepare_screenshot(
-                    raw_img["base64"],
+                scaled = await asyncio.to_thread(
+                    prepare_screenshot,
+                    images[0]["base64"],
                     max_edge=max_edge,
+                    max_bytes=MODEL_IMAGE_MAX_BYTES,
                 )
                 capture_entry = {
-                    "scaled": scaled,
+                    "scaled": scaled.geometry,
                     "capture_id": structured.get("capture_id"),
                 }
                 key = f"{umo}:desktop" if is_desktop else f"{umo}:{pid}:{window_id}"
@@ -833,10 +861,6 @@ class CuObserveTool(FunctionTool):
                             "Failed to send CU preview to WebChat: %s", send_err
                         )
 
-            _, coord_mode = resolve_profile(
-                cfg.get("model_profile", "deepseek"),
-                cfg.get("coordinate_mode", "auto"),
-            )
             summary: dict[str, Any] = {
                 "ok": True,
                 "scope": "desktop" if is_desktop else "window",
@@ -844,12 +868,12 @@ class CuObserveTool(FunctionTool):
                 "pid": structured.get("pid", pid),
                 "window_id": structured.get("window_id", window_id),
                 "window_title": structured.get("window_title"),
-                "snapshot_id": structured.get("snapshot_id"),
+                "snapshot_id": snapshot_id,
                 "ui_tree_revision": structured.get("ui_tree_revision"),
                 "capture_id": structured.get("capture_id"),
-                "coordinate_mode": coord_mode,
+                "coordinate_mode": profile.coordinate_mode,
                 "image_size": (
-                    {"width": scaled.width, "height": scaled.height}
+                    {"width": scaled.geometry.width, "height": scaled.geometry.height}
                     if scaled is not None
                     else None
                 ),
@@ -904,8 +928,8 @@ class CuClickTool(FunctionTool):
     state: DesktopToolState = field(kw_only=True, repr=False)
     name: str = "cu_click"
     description: str = (
-        "Click an Accessibility element_token (preferred, background-safe) or pixel coordinates (x, y) "
-        "in a window or desktop."
+        "Click an Accessibility element_token (preferred) or use (x, y) in the "
+        "coordinate_mode returned by cu_observe for this window or desktop."
     )
     execution_timeout: int | None = 180
     parameters: dict = field(
@@ -973,6 +997,7 @@ class CuClickTool(FunctionTool):
             "y": y,
             "button": button,
             "clicks": clicks,
+            "modifiers": modifiers,
             "delivery_mode": delivery_mode,
             "scope": scope,
         }
@@ -996,7 +1021,7 @@ class CuClickTool(FunctionTool):
         try:
             mapped_x, mapped_y, capture = _resolve_mapped_xy(
                 self.state,
-                umo=umo,
+                event=context.context.event,
                 scope=scope,
                 pid=pid,
                 window_id=window_id,
@@ -1128,6 +1153,8 @@ class CuTypeTool(FunctionTool):
             "element_token": element_token,
             "pid": pid,
             "window_id": window_id,
+            "x": x,
+            "y": y,
             "delivery_mode": delivery_mode,
             "scope": scope,
         }
@@ -1151,7 +1178,7 @@ class CuTypeTool(FunctionTool):
         try:
             mapped_x, mapped_y, _ = _resolve_mapped_xy(
                 self.state,
-                umo=umo,
+                event=context.context.event,
                 scope=scope,
                 pid=pid,
                 window_id=window_id,
@@ -1289,12 +1316,22 @@ class CuScrollDragTool(FunctionTool):
             return "error: `drag` requires `from_x`, `from_y`, `to_x`, and `to_y`."
         args = {
             "action": action,
-            "direction": direction if action == "scroll" else None,
-            "amount": amount if action == "scroll" else None,
             "pid": pid,
             "window_id": window_id,
+            "delivery_mode": delivery_mode,
             "scope": scope,
         }
+        if action == "drag":
+            args.update(from_x=from_x, from_y=from_y, to_x=to_x, to_y=to_y)
+        else:
+            args.update(
+                direction=direction,
+                amount=amount,
+                by=by,
+                x=x,
+                y=y,
+                element_token=element_token,
+            )
         target_label, err = await _preflight_and_authorize(
             self.state,
             context,
@@ -1322,7 +1359,7 @@ class CuScrollDragTool(FunctionTool):
                 )
                 sx, sy, _ = _resolve_mapped_xy(
                     self.state,
-                    umo=umo,
+                    event=context.context.event,
                     scope=scope,
                     pid=pid,
                     window_id=window_id,
@@ -1331,7 +1368,7 @@ class CuScrollDragTool(FunctionTool):
                 )
                 ex, ey, _ = _resolve_mapped_xy(
                     self.state,
-                    umo=umo,
+                    event=context.context.event,
                     scope=scope,
                     pid=pid,
                     window_id=window_id,
@@ -1351,7 +1388,7 @@ class CuScrollDragTool(FunctionTool):
             else:
                 mx, my, _ = _resolve_mapped_xy(
                     self.state,
-                    umo=umo,
+                    event=context.context.event,
                     scope=scope,
                     pid=pid,
                     window_id=window_id,

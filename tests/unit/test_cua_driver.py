@@ -80,6 +80,14 @@ class CuaDriverTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(obs["images"][0]["mime_type"], "image/png")
 
             await driver.click(element_token="s00000001:1", clicks=2)
+            await driver.click(pid=42, window_id=99, x=10, y=20, clicks=2)
+            name, args = sessions[0].calls[-1]
+            self.assertEqual(name, "click")
+            self.assertEqual(args["count"], 2)
+            self.assertEqual(
+                args["target"], {"kind": "window", "pid": 42, "window_id": 99}
+            )
+            self.assertTrue({"scope", "pid", "window_id"}.isdisjoint(args))
             await driver.click(pid=42, window_id=99, x=10, y=20, button="right")
             await driver.press_key(keys=["cmd", "c"], pid=42, window_id=99)
             await driver.launch_app(name="Calculator")

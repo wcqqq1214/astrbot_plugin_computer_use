@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -80,6 +81,7 @@ class ApprovalManager:
             "tool_name": tool_name,
             "args_summary": json.dumps(args_summary, ensure_ascii=False),
             "timeout_seconds": timeout_seconds,
+            "expires_at_ms": int((time.time() + timeout_seconds) * 1000),
         }
         pending = PendingApproval(
             approval_id=approval_id,
@@ -99,8 +101,9 @@ class ApprovalManager:
         )
 
         try:
-            await self._emit(event, module_name, view_result)
-            await asyncio.wait_for(pending.event.wait(), timeout=timeout_seconds)
+            async with asyncio.timeout(timeout_seconds):
+                await self._emit(event, module_name, view_result)
+                await pending.event.wait()
             return pending.decision or "deny"
         except TimeoutError:
             pending.decision = "timeout"

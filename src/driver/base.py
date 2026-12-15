@@ -42,6 +42,7 @@ class DesktopDriver(Protocol):
         self,
         *,
         app: str | None = None,
+        pid: int | None = None,
         on_screen_only: bool = True,
     ) -> dict[str, Any]:
         """List desktop windows."""

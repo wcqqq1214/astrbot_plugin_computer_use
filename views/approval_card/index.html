@@ -144,6 +144,8 @@
   const buttons = [btnOnce, btnApp, btnDeny];
 
   let fullAccess = false;
+  let expiryTimer;
+  let expiresAt = 0;
 
   function setStatusBadge(status) {
     statusEl.className = "badge";
@@ -193,12 +195,20 @@
       ? bridge.t("approval.full_scope", "All sessions skip app approvals until you change this setting, even after restart.")
       : data.args_summary || "{}";
 
-    const status = data.status || "pending";
-    setStatusBadge(status);
-    const pending = status === "pending";
-    buttons.forEach((btn) => {
-      btn.disabled = !pending;
-    });
+    clearTimeout(expiryTimer);
+    expiresAt = data.status === "pending" ? data.expires_at_ms : 0;
+    const remaining = expiresAt - Date.now();
+    const pending = remaining > 0;
+    const expired = data.status === "pending" && !pending;
+    setStatusBadge(expired ? "timeout" : data.status);
+    buttons.forEach((btn) => { btn.disabled = !pending; });
+    if (pending) {
+      expiryTimer = setTimeout(() => {
+        setStatusBadge("timeout");
+        buttons.forEach((btn) => { btn.disabled = true; });
+        hintEl.textContent = "";
+      }, remaining);
+    }
     hintEl.textContent = pending && data.timeout_seconds
       ? `${bridge.t("approval.timeout_hint", "Automatically denied if not confirmed in time")} (${data.timeout_seconds}s)`
       : "";
@@ -209,7 +219,10 @@
     try {
       await bridge.view.action(actionId);
     } catch (error) {
-      hintEl.textContent = error?.message || "Action failed.";
+      if (expiresAt > Date.now()) {
+        buttons.forEach((btn) => { btn.disabled = false; });
+        hintEl.textContent = error?.message || "Action failed.";
+      }
     }
   }
 

@@ -2,7 +2,7 @@
   "metadata": {
     "display_name": "本地桌面控制",
     "short_desc": "通过 cua-driver 在 WebChat 中用自然语言安全操控本机桌面。",
-    "desc": "面向本地 AstrBot WebChat 的桌面 Computer Use 插件，桥接 cua-driver，支持自然语言直连调用、审批/无审批模式切换与 DeepSeek V4 适配。"
+    "desc": "在 AstrBot WebChat 中用自然语言操控本机桌面，支持按应用审批、无审批模式、DeepSeek 和 OpenAI Subscribe 的 GPT 模型。"
   },
   "pages": {
     "control": {
@@ -83,7 +83,7 @@
     },
     "approval_timeout_seconds": {
       "description": "审批卡等待超时（秒）",
-      "hint": "在审批模式下弹出应用放权审批卡后，等待管理员点击确认的最长秒数（建议小于工具超时）。"
+      "hint": "审批卡到期后自动拒绝并禁用按钮，重新打开会话不会延长时间。"
     },
     "cua_driver_command": {
       "description": "cua-driver 可执行文件路径（可选）",
@@ -91,19 +91,19 @@
     },
     "model_profile": {
       "description": "模型适配配置",
-      "hint": "优先适配 DeepSeek V4.1-Flash，后续可扩展其他多模态模型。"
+      "hint": "使用 OpenAI Subscribe 的 GPT 时自动切换为 gpt。其他模型使用这里的设置，默认为 deepseek。"
     },
     "coordinate_mode": {
       "description": "坐标模式",
-      "hint": "auto 将跟随所选模型配置的默认模式；image_pixels 使用截图像素坐标，normalized_1000 使用 0-1000 归一化坐标。"
+      "hint": "auto 跟随模型。DeepSeek 和 GPT 默认使用截图像素，Gemini 默认使用 0–1000 坐标。手动选择优先。"
     },
     "screenshot_max_edge": {
       "description": "截图预缩放最大边长（像素）",
-      "hint": "发送给模型前预缩放截图，避免被 AstrBot 二次压缩导致坐标偏移。"
+      "hint": "插件会按此上限、AstrBot 的图片限制和模型限制缩放截图，并按发送后的尺寸定位。"
     },
     "send_screenshot_to_chat": {
       "description": "同步发送截图到 WebChat",
-      "hint": "开启后，观察屏幕时同步把缩略截图发送到当前 WebChat 会话便于监督。"
+      "hint": "开启后会在当前会话预览截图。关闭预览后，支持视觉的模型仍会收到截图。"
     },
     "blocked_apps": {
       "description": "应用黑名单",
