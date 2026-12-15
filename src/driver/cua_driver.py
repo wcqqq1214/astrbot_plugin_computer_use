@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import shutil
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -129,6 +130,7 @@ class CuaDriver:
         self._command_getter = command_getter or (lambda: None)
         self._session_factory = session_factory or _default_session_factory
         self.stopped = False
+        self._page_captures: set[asyncio.subprocess.Process] = set()
         self._lock = asyncio.Lock()
         self._owner_task: asyncio.Task[None] | None = None
         self._queue: asyncio.Queue[_CallRequest] | None = None
@@ -214,6 +216,9 @@ class CuaDriver:
     async def stop(self) -> None:
         """Pause all desktop calls until the user resumes from the control panel."""
         self.stopped = True
+        for process in self._page_captures:
+            if process.returncode is None:
+                process.terminate()
         await self.close()
 
     async def close(self) -> None:
@@ -339,6 +344,62 @@ class CuaDriver:
                 "session": session,
             },
         )
+
+    async def capture_webpage(self, *, url: str, temp_dir: Path) -> bytes:
+        """Take a one-off screenshot in a disposable headless Chrome profile.
+
+        Args:
+            url: HTTP(S) URL authorized for this observation.
+            temp_dir: AstrBot temporary storage directory.
+
+        Returns:
+            The PNG screenshot bytes.
+
+        Raises:
+            DriverError: Chrome is unavailable, paused or cannot capture the page.
+        """
+        chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        if not chrome.is_file():
+            raise DriverError(
+                "browser_missing",
+                "Web screenshots require Google Chrome in /Applications on macOS.",
+            )
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=temp_dir, prefix="cu-page-") as tmp:
+            output = Path(tmp) / "page.png"
+            process = await asyncio.create_subprocess_exec(
+                chrome,
+                "--headless",
+                "--no-first-run",
+                "--no-default-browser-check",
+                f"--user-data-dir={tmp}/profile",
+                "--window-size=1440,900",
+                "--timeout=12000",
+                f"--screenshot={output}",
+                url,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            self._page_captures.add(process)
+            try:
+                if not self.stopped:
+                    await asyncio.wait_for(process.wait(), 30)
+                if self.stopped:
+                    raise DriverError("stopped", "Desktop control is paused.")
+                if process.returncode or not output.is_file():
+                    raise DriverError(
+                        "capture_failed", "Chrome did not produce a screenshot."
+                    )
+                return output.read_bytes()
+            except TimeoutError as exc:
+                raise DriverError(
+                    "capture_timeout", "Web screenshot timed out."
+                ) from exc
+            finally:
+                self._page_captures.discard(process)
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
 
     async def observe(
         self,

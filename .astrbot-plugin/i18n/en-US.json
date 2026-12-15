@@ -27,11 +27,11 @@
     "issue_driver": "Install cua-driver on the host or set `cua_driver_command` in plugin config.",
     "issue_permissions": "Grant Accessibility and Screen Recording permissions to Cua Driver in System Settings.",
     "mode_heading": "Permission Mode",
-    "mode_sub": "Approval Mode prompts per untrusted app; Full Access skips approval cards.",
+    "mode_sub": "Approval Mode asks per app. Full Access skips app approvals.",
     "mode_approval": "Approval Mode",
     "mode_full": "Full Access",
-    "banner_approval": "Approval Mode active: WebChat prompts an interactive confirmation card before touching an untrusted app.",
-    "banner_full": "Full Access active: AI desktop actions run without per-app approval cards (blocked_apps and WebChat/admin gates still apply).",
+    "banner_approval": "Untrusted apps require approval. Foreground input, desktop input and input to existing browser windows require confirmation each time.",
+    "banner_full": "Full Access skips app approvals. Foreground input, desktop input and input to existing browser windows still require confirmation each time. Blocked apps remain blocked.",
     "driver_heading": "Driver & Policy Status",
     "audit_heading": "Recent Audit Trail",
     "audit_empty": "No audit records yet.",
@@ -54,7 +54,7 @@
     "tool_label": "Action",
     "args_label": "Parameters",
     "full_title": "Enable Full Access for all sessions?",
-    "full_scope": "All sessions skip app approvals until you change this setting, even after restart.",
+    "full_scope": "All sessions skip app approvals, even after restart. Foreground input, desktop input and input to existing browser windows still require confirmation each time.",
     "confirm_full": "Save and enable Full Access",
     "status_confirmed_full": "Confirmed",
     "approve_once": "Allow once",
@@ -66,7 +66,8 @@
     "status_denied": "Denied",
     "status_timeout": "Approval timed out",
     "status_cancelled": "Cancelled",
-    "timeout_hint": "Automatically denied if not confirmed in time"
+    "timeout_hint": "Automatically denied if not confirmed in time",
+    "visible_input": "Allow this action to change the active window or focus?"
   },
   "config": {
     "enabled": {
@@ -79,7 +80,7 @@
         "Approval Mode",
         "Full Access"
       ],
-      "hint": "Approval Mode asks for confirmation in WebChat for untrusted apps. Full Access skips confirmation. Both modes enforce the blocklist."
+      "hint": "Full Access skips app approvals. Foreground input, desktop input and input to existing browser windows still require confirmation each time."
     },
     "approval_timeout_seconds": {
       "description": "Approval timeout (seconds)",
@@ -87,15 +88,11 @@
     },
     "preapproved_apps": {
       "description": "Pre-approved applications",
-      "hint": "Allow these applications without approval in all sessions."
+      "hint": "Skip app approvals for these applications in all sessions. One-time confirmations still apply."
     },
     "blocked_apps": {
       "description": "Blocked applications",
       "hint": "Blocked applications take priority over pre-approved applications."
-    },
-    "send_screenshot_to_chat": {
-      "description": "Preview screenshots in WebChat",
-      "hint": "Vision models still receive screenshots when previews are off."
     },
     "cua_driver_command": {
       "description": "cua-driver binary path (optional)",

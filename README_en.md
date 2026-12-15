@@ -46,6 +46,8 @@ This plugin bridges [`cua-driver`](https://github.com/trycua/cua) into a locally
 
 On macOS, run `cua-driver permissions grant` and enable **Accessibility** and **Screen Recording** for `Cua Driver` in **System Settings → Privacy & Security**.
 
+On macOS, capturing a public page by URL also requires Google Chrome installed in `/Applications`.
+
 ### 2. Configure AstrBot and the plugin
 
 1. **Add your WebChat username as an administrator**: AstrBot treats sessions (including WebChat) as `member` unless the sender ID is listed in `admins_id`. Open AstrBot WebUI → **Config → Access Control → Administrators (`admins_id`)**, add your WebChat username (default: `astrbot`), and save.
@@ -56,10 +58,12 @@ On macOS, run `cua-driver permissions grant` and enable **Accessibility** and **
 
 ## Permission modes and switching
 
-| Mode | Behavior | Always-enforced guardrails |
-| --- | --- | --- |
-| **Approval Mode (`approval`, default)** | Prompts an interactive WebChat card (**Allow once** / **Trust app in session** / **Deny**) before touching an untrusted app or desktop-wide scope. | `enabled` switch, WebChat + admin gate, `blocked_apps`, audit log |
-| **Full Access (`full_access`)** | Skips per-app approval cards for uninterrupted execution. | `enabled` switch, WebChat + admin gate, `blocked_apps`, audit log |
+| Mode | App approvals |
+| --- | --- |
+| **Approval Mode (`approval`, default)** | For an untrusted app, choose **Allow once**, **Trust app in session** or **Deny** in WebChat. |
+| **Full Access (`full_access`)** | Skip app approvals. Blocked apps remain blocked. |
+
+Both modes require a WebChat administrator. **Foreground input, desktop-wide input and input to existing browser windows** can change focus or switch tabs. Each such action needs one-time confirmation, including for trusted or pre-approved apps.
 
 Switch anytime using **any of 3 synchronized paths**:
 
@@ -73,6 +77,7 @@ Switch anytime using **any of 3 synchronized paths**:
 
 ## Natural-language usage
 
+* **Capture a page in the background** — *"Open the Bilibili homepage and send a screenshot here."*
 * **Operate desktop apps**: *"List open windows and add a note in Notes reminding me about the 9am meeting."*
 * **Switch permission mode**: *"Switch Computer Use to Full Access mode"* / *"Switch back to Approval mode"* (`cu_control(action="set_mode", mode=...)`)
 * **Check permissions and status**: *"Check if cua-driver and macOS permissions are ready."* (`cu_control(action="status")`)
@@ -85,10 +90,9 @@ Switch anytime using **any of 3 synchronized paths**:
 | --- | --- | --- |
 | `enabled` | `false` | Allow WebChat administrators to control this desktop. |
 | `permission_mode` | `approval` | Approval Mode (`approval`) or Full Access (`full_access`). |
-| `approval_timeout_seconds` | `60` | Approval Mode only. Requests expire automatically, even if the chat is reopened. |
-| `preapproved_apps` | `[]` | Approval Mode only. Allow these apps without prompting in all sessions. |
+| `approval_timeout_seconds` | `60` | Set in Approval Mode. All confirmation cards expire automatically, even if the chat is reopened. |
+| `preapproved_apps` | `[]` | Approval Mode only. Skip regular app approvals for these apps in all sessions. |
 | `blocked_apps` | Password managers, system settings and others | Block these apps in both modes, even if pre-approved. |
-| `send_screenshot_to_chat` | `true` | Preview screenshots in WebChat. Vision models still receive images when previews are off. |
 | `cua_driver_command` | *(empty)* | Enter the absolute path to the executable only if automatic discovery fails. |
 
 Tool notices and approval fallback text use the AstrBot session's reply language. Switching permission modes preserves approval settings.
@@ -118,11 +122,15 @@ Verify installation and ensure `~/.local/bin/cua-driver` or `/Applications/CuaDr
 
 Check `cua-driver permissions status --json`. If `accessibility` or `screen_recording` is `false`, run `cua-driver permissions grant`, enable both toggles in System Settings, and restart AstrBot.
 
-### Why does Chrome switch tabs during a background action?
+### Can I get a screenshot without changing my active tab?
 
-Window actions default to `delivery_mode="background"`. The target window still processes the input. For example, sending ⌘T to the window you are watching switches it to a new tab. Some shortcuts can also cause applications to take focus.
+For a public webpage, name the site or give its URL. The plugin uses `cu_observe(url=...)` to open the HTTP(S) page in headless Chrome. Chrome starts with a fresh profile and the plugin removes it after capture. To capture a page that requires your login, ask for the already open window.
 
-To keep using the current page, open a separate window and tell the assistant which one to use. The plugin instructs the model to avoid switching tabs in your window and to ask before using foreground input if background delivery fails.
+`delivery_mode="background"` sends input to the target window. Sending ⌘T still switches that window to a new tab. The plugin requests one-time confirmation for input to Chrome, Safari, Firefox, Edge, Brave, Chromium, Arc and ego lite.
+
+### Which screenshots appear in chat?
+
+Ordinary observations return images to the model only. When you request a screenshot, the assistant sets `send_to_chat=true` on its final `cu_observe` call. The plugin sends one image directly to the current WebChat conversation and returns a delivery status to the model.
 
 ## Security and disclaimer
 

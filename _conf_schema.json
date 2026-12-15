@@ -15,9 +15,9 @@
     ],
     "labels": [
       "审批模式",
-      "无审批模式（Full Access）"
+      "跳过应用审批（Full Access）"
     ],
-    "hint": "审批模式下，操控未信任的应用需在 WebChat 确认。无审批模式跳过确认，两种模式都受黑名单限制。"
+    "hint": "Full Access 跳过应用审批。前台输入、整屏输入和操作已有浏览器窗口仍需逐次确认。"
   },
   "approval_timeout_seconds": {
     "description": "审批超时（秒）",
@@ -32,7 +32,7 @@
     "description": "预授权应用",
     "type": "list",
     "default": [],
-    "hint": "填写无需审批的应用名称，对所有会话生效。",
+    "hint": "所有会话跳过这些应用的常规审批，仍保留逐次确认。",
     "condition": {
       "permission_mode": "approval"
     }
@@ -50,12 +50,6 @@
       "KeePassXC"
     ],
     "hint": "禁止操控的应用名称。黑名单优先于预授权。"
-  },
-  "send_screenshot_to_chat": {
-    "description": "在 WebChat 预览截图",
-    "type": "bool",
-    "default": true,
-    "hint": "关闭预览后，视觉模型仍会收到截图。"
   },
   "cua_driver_command": {
     "description": "cua-driver 路径（可选）",

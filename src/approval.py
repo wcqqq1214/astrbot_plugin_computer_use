@@ -68,6 +68,7 @@ class ApprovalManager:
         fallback_text: str = "",
         title: str = "Computer Use Approval",
         full_access: bool = False,
+        once_only: bool = False,
     ) -> ApprovalOutcome:
         """Emit an approval card to WebChat and wait until clicked, timed out, or cancelled."""
         from astrbot.api.interactive_ui import ViewResult
@@ -77,6 +78,7 @@ class ApprovalManager:
             "approval_id": approval_id,
             "status": "pending",
             "full_access": full_access,
+            "once_only": once_only,
             "app_name": app_name,
             "tool_name": tool_name,
             "args_summary": json.dumps(args_summary, ensure_ascii=False),
@@ -173,15 +175,13 @@ class ApprovalManager:
         if umo is not None and pending.umo != umo:
             return False, base
 
-        statuses = (
-            {"confirm_full_access": "confirmed_full_access", "deny": "denied"}
-            if pending.card_data["full_access"]
-            else {
-                "approve_once": "approved_once",
-                "approve_app": "approved_app",
-                "deny": "denied",
-            }
-        )
+        statuses = {"deny": "denied"}
+        if pending.card_data["full_access"]:
+            statuses["confirm_full_access"] = "confirmed_full_access"
+        else:
+            statuses["approve_once"] = "approved_once"
+            if not pending.card_data["once_only"]:
+                statuses["approve_app"] = "approved_app"
         if action_id not in statuses:
             return False, base
 

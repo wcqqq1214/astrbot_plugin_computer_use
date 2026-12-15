@@ -178,11 +178,13 @@
     fullAccess = data.full_access;
     titleEl.textContent = fullAccess
       ? bridge.t("approval.full_title", "Enable Full Access for all sessions?")
-      : bridge.t("approval.title", "Desktop Action Approval");
+      : data.once_only
+        ? bridge.t("approval.visible_input", "Allow this action to change the active window or focus?")
+        : bridge.t("approval.title", "Desktop Action Approval");
     appLabelEl.textContent = bridge.t("approval.app_label", "Target App");
     toolLabelEl.textContent = bridge.t("approval.tool_label", "Action");
     argsLabelEl.textContent = bridge.t("approval.args_label", "Parameters");
-    btnApp.hidden = fullAccess;
+    btnApp.hidden = fullAccess || data.once_only;
     btnOnce.textContent = fullAccess
       ? bridge.t("approval.confirm_full", "Save and enable Full Access")
       : bridge.t("approval.approve_once", "Allow once");
@@ -192,7 +194,7 @@
     appValueEl.textContent = data.app_name || "-";
     toolValueEl.textContent = data.tool_name || "-";
     argsValueEl.textContent = fullAccess
-      ? bridge.t("approval.full_scope", "All sessions skip app approvals until you change this setting, even after restart.")
+      ? bridge.t("approval.full_scope", "All sessions skip app approvals, even after restart. Foreground input, desktop input and input to existing browser windows still require confirmation each time.")
       : data.args_summary || "{}";
 
     clearTimeout(expiryTimer);

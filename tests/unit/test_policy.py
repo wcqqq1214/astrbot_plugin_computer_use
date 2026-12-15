@@ -60,7 +60,7 @@ class PolicyEngineTest(unittest.TestCase):
         self.assertTrue(engine.untrust_app("u1", "Notes"))
         self.assertEqual(engine.check_app("u1", "Notes"), "need_approval")
 
-        # Full Access skips approval cards for untrusted apps & desktop, still blocks blocklist
+        # Full Access allows observations of untrusted apps and the desktop.
         self.assertEqual(engine.set_permission_mode("full_access"), "full_access")
         self.assertTrue(engine.is_full_access)
         self.assertEqual(engine.check_app("u1", "Notes"), "allow")

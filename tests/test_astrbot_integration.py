@@ -41,6 +41,10 @@ from astrbot_plugin_computer_use.src.tools import COMPUTER_USE_TOOL_NAMES
 class _StubDriver:
     def __init__(self) -> None:
         self.clicks: list[dict] = []
+        self.page_urls: list[str] = []
+        buf = io.BytesIO()
+        Image.new("RGB", (800, 600), color=(30, 60, 90)).save(buf, format="PNG")
+        self.image_bytes = buf.getvalue()
         self.snapshot_id = 0
         self.stopped = False
 
@@ -75,21 +79,23 @@ class _StubDriver:
                     },
                     {"app_name": "Finder", "pid": 999, "window_id": 888},
                     {"app_name": "Passwords", "pid": 321, "window_id": 654},
+                    {"app_name": "Google Chrome", "pid": 222, "window_id": 333},
                 ]
             },
         }
 
+    async def capture_webpage(self, *, url, temp_dir) -> bytes:
+        self.page_urls.append(url)
+        return self.image_bytes
+
     async def observe(self, **kwargs) -> dict:
-        _ = kwargs
         self.snapshot_id += 1
-        buf = io.BytesIO()
-        Image.new("RGB", (800, 600), color=(30, 60, 90)).save(buf, format="PNG")
         return {
             "ok": True,
             "text": "[1] Button 'Save'",
             "images": [
                 {
-                    "base64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                    "base64": base64.b64encode(self.image_bytes).decode("ascii"),
                     "mime_type": "image/png",
                 }
             ],
@@ -226,7 +232,6 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                     "enabled": True,
                     "permission_mode": "approval",
                     "approval_timeout_seconds": 10,
-                    "send_screenshot_to_chat": False,
                 }
             )
             plugin = ComputerUsePlugin(ctx, cfg)
@@ -525,9 +530,7 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
             config_path=str(root / "plugin.json"),
             schema=json.loads((PLUGIN_ROOT / "_conf_schema.json").read_text()),
         )
-        cfg.update(
-            enabled=True, permission_mode="full_access", send_screenshot_to_chat=False
-        )
+        cfg.update(enabled=True, permission_mode="full_access")
         self.plugin = ComputerUsePlugin(self.ctx, cfg)
         self.addAsyncCleanup(self.plugin.terminate)
         self.tools = {tool.name: tool for tool in self.plugin._tools}
@@ -581,6 +584,64 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
             self.run_ctx, pid=123, window_id=456, x=500, y=500
         )
         self.assertEqual((driver.clicks[-1]["x"], driver.clicks[-1]["y"]), (400, 300))
+
+    async def test_webpage_screenshot_is_sent_once_without_relaying_a_tool_image(
+        self,
+    ) -> None:
+        driver = _StubDriver()
+        self.plugin.tool_state.driver = driver
+        observe = self.tools["cu_observe"]
+        preview = await observe.call(self.run_ctx, pid=123, window_id=456)
+        self.assertEqual(preview.content[1].type, "image")
+        self.assertFalse(self.event.sent)
+
+        url = "https://example.org/"
+        delivered = await observe.call(self.run_ctx, url=url, send_to_chat=True)
+        self.assertTrue(json.loads(delivered.content[0].text)["sent_to_chat"])
+        self.assertEqual([part.type for part in delivered.content], ["text"])
+        self.assertEqual(len(self.event.sent), 1)
+        (image,) = self.event.sent[0].chain
+        self.assertEqual(await image.convert_to_base64(), preview.content[1].data)
+        self.assertEqual(driver.page_urls, [url])
+        self.assertEqual(driver.snapshot_id, 1)
+
+        self.plugin.config["blocked_apps"] = ["Google Chrome"]
+        blocked = await observe.call(self.run_ctx, url=url, send_to_chat=True)
+        self.assertTrue(blocked.startswith("error:"))
+        self.assertEqual(driver.page_urls, [url])
+
+    async def test_visible_input_requires_one_time_consent_even_in_full_access(
+        self,
+    ) -> None:
+        driver = _StubDriver()
+        self.plugin.tool_state.driver = driver
+        self.plugin.policy.trust_app(self.event.unified_msg_origin, "Notes")
+        prompts = []
+
+        async def decide(event, module_name, view):
+            prompts.append(view.data["app_name"])
+            approval_id = view.data["approval_id"]
+            ok, _ = self.plugin.approval.resolve(
+                approval_id=approval_id, action_id="approve_app"
+            )
+            self.assertFalse(ok)
+            self.plugin.approval.resolve(
+                approval_id=approval_id,
+                action_id="approve_once" if len(prompts) == 1 else "deny",
+            )
+
+        self.plugin.approval._emit_view_fn = decide
+        click = self.tools["cu_click"]
+        await click.call(
+            self.run_ctx, pid=123, window_id=456, x=1, y=2, delivery_mode="foreground"
+        )
+        denied = await self.tools["cu_type"].call(
+            self.run_ctx, pid=222, window_id=333, keys=["cmd", "t"]
+        )
+        self.assertTrue(denied.startswith("error:"))
+        await self.tools["cu_scroll_drag"].call(self.run_ctx, scope="desktop", x=1, y=2)
+        self.assertEqual(prompts, ["Notes", "Google Chrome", "Desktop"])
+        self.assertEqual([c["delivery_mode"] for c in driver.clicks], ["foreground"])
 
     async def test_interleaved_observations_keep_each_chats_diff_and_click_target(
         self,

@@ -36,17 +36,17 @@ _PROFILES = {
 
 _WORKFLOW = (
     "For local desktop tasks, wait for each tool result before choosing the next action. "
-    "Start with `cu_list_windows` (filter by app if known). "
-    "For background browsing, first identify a separate window dedicated to this task. "
-    "If only the user's working window is available, STOP and ask the user to designate "
-    "another window before sending any input. Even background clicks and shortcuts "
-    "(Cmd+T, Cmd+L, tab switching) change the visible page or focus. "
-    "Use `cu_observe` with both pid and window_id. "
-    "Use the screenshot with the Accessibility tree when available. "
+    "To view or capture a public page, call `cu_observe(url=...)` directly with its HTTP(S) URL. "
+    "This uses a fresh headless browser without logins. Never switch tabs to take a web screenshot. "
+    "For an app or an already open page, start with `cu_list_windows` (filter by app if known), "
+    "then use `cu_observe` with both pid and window_id. "
+    "Only set send_to_chat=true when the user asks to receive a screenshot. "
+    "For a screenshot-only request, call cu_observe once. On sent_to_chat=true, confirm delivery and stop. "
+    "Never relay cached observations via send_message_to_user or print their paths. "
     "Prefer `element_token` from the latest tree (snapshot_id:row, e.g. s00000001:12) "
     'with delivery_mode="background" for `cu_click` and `cu_type`. '
     'For macOS shortcuts use `cu_type` with keys such as ["cmd", "c"]. '
-    "Ask before using foreground input or the desktop if background input fails. "
+    "Foreground, desktop and browser input need one-time approval. Never escalate after a background failure. "
     "Use coordinates only for controls missing from the tree. Keep the same pid and window_id. "
     'Use scope="desktop" only for actions on a full desktop observation. '
     'Verify changes with `cu_observe` (since="latest" for a window diff) before repeating an action. '

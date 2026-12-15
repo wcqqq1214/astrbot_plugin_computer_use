@@ -158,7 +158,7 @@
     <div class="row">
       <div>
         <h2 id="mode-heading">Permission Mode</h2>
-        <div class="muted" id="mode-sub">Approval Mode prompts on untrusted apps; Full Access runs immediately.</div>
+        <div class="muted" id="mode-sub">Approval Mode asks per app. Full Access skips app approvals.</div>
       </div>
       <div class="segmented" role="group" aria-label="Permission Mode">
         <button type="button" id="btn-approval">Approval Mode</button>
@@ -200,7 +200,7 @@
     document.getElementById("page-title").textContent = bridge.t("pages.control.title", "Desktop Computer Use");
     document.getElementById("page-desc").textContent = bridge.t("pages.control.description", "Switch permission modes, inspect driver status, or stop active sessions.");
     document.getElementById("mode-heading").textContent = bridge.t("control.mode_heading", "Permission Mode");
-    document.getElementById("mode-sub").textContent = bridge.t("control.mode_sub", "Approval Mode prompts on untrusted apps; Full Access skips approval cards.");
+    document.getElementById("mode-sub").textContent = bridge.t("control.mode_sub", "Approval Mode asks per app. Full Access skips app approvals.");
     document.getElementById("driver-heading").textContent = bridge.t("control.driver_heading", "Driver & Policy Status");
     document.getElementById("audit-heading").textContent = bridge.t("control.audit_heading", "Recent Audit Trail");
     btnRefresh.textContent = bridge.t("control.refresh", "Refresh");
@@ -252,8 +252,8 @@
     btnFull.className = isFull ? "active warn" : "";
     modeBanner.className = isFull ? "banner warn" : "banner";
     modeBanner.textContent = isFull
-      ? bridge.t("control.banner_full", "Full Access active: AI desktop actions run without per-app approval cards (blocked_apps and WebChat/admin gates still apply).")
-      : bridge.t("control.banner_approval", "Approval Mode active: WebChat prompts an interactive confirmation card before touching an untrusted app.");
+      ? bridge.t("control.banner_full", "Full Access skips app approvals. Foreground input, desktop input and input to existing browser windows still require confirmation each time. Blocked apps remain blocked.")
+      : bridge.t("control.banner_approval", "Untrusted apps require approval. Foreground input, desktop input and input to existing browser windows require confirmation each time.");
 
     const adminRoleLabel = `${setup.username || "-"} (${setup.is_admin ? "admin" : "member"})`;
     const stats = [

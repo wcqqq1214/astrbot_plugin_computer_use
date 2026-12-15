@@ -5,10 +5,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-AppDecision = Literal["allow", "need_approval", "deny_blocked"]
+AppDecision = Literal["allow", "need_approval", "need_once", "deny_blocked"]
 PermissionMode = Literal["approval", "full_access"]
 
 VALID_PERMISSION_MODES: tuple[PermissionMode, ...] = ("approval", "full_access")
+
+# Background input to an existing browser can still switch the active tab.
+_BROWSER_APPS = {
+    "google chrome",
+    "safari",
+    "firefox",
+    "microsoft edge",
+    "brave browser",
+    "chromium",
+    "arc",
+    "ego lite",
+}
 
 DEFAULT_BLOCKED_APPS = [
     "1Password",
@@ -169,6 +181,7 @@ class PolicyEngine:
         app_name: str | None,
         *,
         is_desktop_wide: bool = False,
+        delivery_mode: str | None = None,
     ) -> AppDecision:
         """Determine whether an action on an app/desktop may run directly or needs approval."""
         norm = normalize_app_name("Desktop" if is_desktop_wide else app_name)
@@ -178,6 +191,11 @@ class PolicyEngine:
         blocked = self.blocked_apps()
         if norm in blocked or any(b in norm for b in blocked):
             return "deny_blocked"
+
+        if delivery_mode is not None and (
+            delivery_mode == "foreground" or is_desktop_wide or norm in _BROWSER_APPS
+        ):
+            return "need_once"
 
         if self.is_full_access:
             return "allow"

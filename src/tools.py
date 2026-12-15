@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import time
 import uuid
@@ -11,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import mcp
 from astrbot.api import FunctionTool, logger
@@ -50,7 +50,7 @@ _DELIVERY_MODE = {
     "type": "string",
     "enum": ["background", "foreground"],
     "default": "background",
-    "description": "Background still changes the target window. Use foreground only with the user's permission.",
+    "description": "Prefer background. Foreground input, desktop input and existing browser controls require one-time confirmation.",
 }
 
 COMPUTER_USE_TOOL_NAMES = frozenset(
@@ -149,16 +149,6 @@ def _to_json(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, default=str)
 
 
-def _save_temp_image(raw_b64: str, mime_type: str, umo: str) -> str:
-    ext = ".jpg" if "jpeg" in mime_type else ".png"
-    safe_prefix = uuid.uuid5(uuid.NAMESPACE_DNS, umo).hex[:12]
-    target_dir = Path(get_astrbot_temp_path()) / "cu_screenshots"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    path = target_dir / f"{safe_prefix}-{uuid.uuid4().hex}{ext}"
-    path.write_bytes(base64.b64decode(raw_b64))
-    return str(path)
-
-
 async def _emit_gate_error_card(
     state: DesktopToolState,
     event: Any,
@@ -199,6 +189,7 @@ async def _preflight_and_authorize(
     element_token: str | None = None,
     bundle_id: str | None = None,
     scope: str | None = None,
+    delivery_mode: str | None = None,
     skip_app_gate: bool = False,
 ) -> tuple[str | None, str | None]:
     """Enforce platform/admin/lease/app-consent before calling the driver."""
@@ -278,6 +269,7 @@ async def _preflight_and_authorize(
         umo,
         target_label,
         is_desktop_wide=is_desktop_wide,
+        delivery_mode=delivery_mode,
     )
     if decision == "deny_blocked":
         err = t("blocked_app", lang=lang, app=target_label)
@@ -304,7 +296,7 @@ async def _preflight_and_authorize(
             "error: The app name does not match the driver target. Refresh the target.",
         )
 
-    if decision == "need_approval":
+    if decision in {"need_approval", "need_once"}:
         args_summary = {k: v for k, v in args_summary.items() if v is not None}
         timeout_sec = state.policy.approval_timeout_seconds
         fallback = t(
@@ -323,6 +315,7 @@ async def _preflight_and_authorize(
             args_summary=args_summary,
             timeout_seconds=timeout_sec,
             fallback_text=fallback,
+            once_only=decision == "need_once",
             title="Computer Use Approval",
         )
         if outcome == "approve_app":
@@ -725,14 +718,23 @@ class CuObserveTool(FunctionTool):
     state: DesktopToolState = field(kw_only=True, repr=False)
     name: str = "cu_observe"
     description: str = (
-        "Observe a window (by pid + window_id, returning Accessibility tree with element_tokens and screenshot) "
-        "or the full desktop (when pid/window_id are omitted)."
+        "Capture a webpage by URL in a fresh headless browser, a window by pid + window_id, "
+        "or the desktop with no target. Use send_to_chat=true to deliver a requested screenshot directly."
     )
     execution_timeout: int | None = 180
     parameters: dict = field(
         default_factory=lambda: {
             "type": "object",
             "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "HTTP(S) page to open and capture privately without changing any open tab. No login state or interactive window.",
+                },
+                "send_to_chat": {
+                    "type": "boolean",
+                    "description": "Deliver the requested screenshot directly to this chat. Returns a receipt instead of the image. Leave off for intermediate observations.",
+                    "default": False,
+                },
                 "pid": {"type": "integer", "description": "Target process ID."},
                 "window_id": {"type": "integer", "description": "Target window ID."},
                 "app_name": {
@@ -777,17 +779,33 @@ class CuObserveTool(FunctionTool):
         include_tree: bool = True,
         include_screenshot: bool = True,
         max_elements: int = 250,
+        url: str | None = None,
+        send_to_chat: bool = False,
     ) -> ToolExecResult:
-        is_desktop = pid is None or window_id is None
-        args = {
-            "pid": pid,
-            "window_id": window_id,
-            "query": query,
-            "since": since,
-            "include_tree": include_tree,
-            "include_screenshot": include_screenshot,
-            "max_elements": max_elements,
-        }
+        if url is not None:
+            if pid is not None or window_id is not None or app_name:
+                return "error: Provide a URL without a window or app."
+            page = urlsplit(url)
+            if page.scheme not in {"http", "https"} or not page.hostname:
+                return "error: Web screenshots require an HTTP or HTTPS URL."
+            scope = "webpage"
+            app_name = "Google Chrome"
+            args = {"web_host": page.hostname, "send_to_chat": send_to_chat}
+        else:
+            if (pid is None) != (window_id is None):
+                return "error: A window observation requires both pid and window_id."
+            scope = "desktop" if pid is None else "window"
+            include_screenshot = include_screenshot or send_to_chat
+            args = {
+                "pid": pid,
+                "window_id": window_id,
+                "query": query,
+                "since": since,
+                "include_tree": include_tree,
+                "include_screenshot": include_screenshot,
+                "max_elements": max_elements,
+                "send_to_chat": send_to_chat,
+            }
         target_label, err = await _preflight_and_authorize(
             self.state,
             context,
@@ -796,12 +814,11 @@ class CuObserveTool(FunctionTool):
             app_name=app_name,
             pid=pid,
             window_id=window_id,
-            scope="desktop" if is_desktop else "window",
+            scope=scope,
         )
         if err:
             return err
 
-        cfg = self.state.config_getter()
         umo = context.context.event.unified_msg_origin
         profile = self.state.profile_for(context.context.event)
         settings = (
@@ -811,106 +828,115 @@ class CuObserveTool(FunctionTool):
             settings.get("image_compress_options", {}).get("max_size")
         )
         max_edge = min(limit, profile.screenshot_max_edge)
-        send_to_chat = bool(cfg.get("send_screenshot_to_chat", True))
         actor = str(context.context.event.get_sender_id() or "unknown")
         started = time.monotonic()
 
-        # The driver resolves "latest" across sessions even with distinct session IDs.
-        if since == "latest":
-            since = next(
-                (
-                    sid
-                    for (owner, sid), snapshot in reversed(self.state.snapshots.items())
-                    if owner == umo
-                    and snapshot.pid == pid
-                    and snapshot.window_id == window_id
-                    and snapshot.query == query
-                    and snapshot.max_elements == max_elements
-                ),
-                None,
-            )
-        elif since and (umo, since) not in self.state.snapshots:
-            since = None
-
+        summary: dict[str, Any] = {
+            "ok": True,
+            "scope": scope,
+            "app_name": target_label,
+            "sent_to_chat": False,
+            "image_size": None,
+        }
         try:
-            resp = await self.state.driver.observe(
-                session=_driver_session(umo),
-                pid=pid,
-                window_id=window_id,
-                query=query,
-                since=since,
-                include_tree=include_tree,
-                include_screenshot=include_screenshot,
-                max_image_dimension=max_edge,
-                max_elements=max_elements,
-            )
-            structured = dict(resp.get("structured") or {})
-            for stale_id in structured.get("invalidated_snapshot_ids", []):
-                self.state.snapshots.pop((umo, stale_id), None)
-            snapshot_id = structured.get("snapshot_id")
-            if snapshot_id and include_tree and not is_desktop:
-                self.state.snapshots[umo, snapshot_id] = WindowSnapshot(
-                    pid,
-                    window_id,
-                    structured.get("app_name") or target_label,
-                    query,
-                    max_elements,
+            if url is not None:
+                raw_image = await self.state.driver.capture_webpage(
+                    url=url, temp_dir=Path(get_astrbot_temp_path())
+                )
+            else:
+                # The driver resolves "latest" across sessions even with distinct session IDs.
+                if since == "latest":
+                    since = next(
+                        (
+                            sid
+                            for (owner, sid), snapshot in reversed(
+                                self.state.snapshots.items()
+                            )
+                            if owner == umo
+                            and snapshot.pid == pid
+                            and snapshot.window_id == window_id
+                            and snapshot.query == query
+                            and snapshot.max_elements == max_elements
+                        ),
+                        None,
+                    )
+                elif since and (umo, since) not in self.state.snapshots:
+                    since = None
+
+                resp = await self.state.driver.observe(
+                    session=_driver_session(umo),
+                    pid=pid,
+                    window_id=window_id,
+                    query=query,
+                    since=since,
+                    include_tree=include_tree,
+                    include_screenshot=include_screenshot,
+                    max_image_dimension=max_edge,
+                    max_elements=max_elements,
+                )
+                images = resp.get("images")
+                raw_image = (
+                    images[0]["base64"] if images and include_screenshot else None
+                )
+                structured = dict(resp.get("structured") or {})
+                for stale_id in structured.get("invalidated_snapshot_ids", []):
+                    self.state.snapshots.pop((umo, stale_id), None)
+                snapshot_id = structured.get("snapshot_id")
+                if snapshot_id and include_tree and scope == "window":
+                    self.state.snapshots[umo, snapshot_id] = WindowSnapshot(
+                        pid,
+                        window_id,
+                        structured.get("app_name") or target_label,
+                        query,
+                        max_elements,
+                    )
+                summary.update(
+                    app_name=structured.get("app_name") or target_label,
+                    pid=structured.get("pid", pid),
+                    window_id=structured.get("window_id", window_id),
+                    window_title=structured.get("window_title"),
+                    snapshot_id=snapshot_id,
+                    ui_tree_revision=structured.get("ui_tree_revision"),
+                    capture_id=structured.get("capture_id"),
+                    coordinate_mode=profile.coordinate_mode,
+                    truncated=structured.get("truncated"),
+                    degraded_reason=structured.get("degraded_reason"),
+                    tree_markdown=structured.get("tree_markdown")
+                    or resp.get("text", ""),
                 )
 
             scaled: ScaledImage | None = None
-            images = resp.get("images") or []
-            if images and include_screenshot:
+            if raw_image:
                 scaled = await asyncio.to_thread(
                     prepare_screenshot,
-                    images[0]["base64"],
+                    raw_image,
                     max_edge=max_edge,
                     max_bytes=MODEL_IMAGE_MAX_BYTES,
                 )
-                capture_entry = {
-                    "scaled": scaled.geometry,
-                    "capture_id": structured.get("capture_id"),
+                summary["image_size"] = {
+                    "width": scaled.geometry.width,
+                    "height": scaled.geometry.height,
                 }
-                key = f"{umo}:desktop" if is_desktop else f"{umo}:{pid}:{window_id}"
-                self.state.last_captures[key] = capture_entry
-
-                if send_to_chat and getattr(context.context, "send_to_user", True):
-                    temp_path = _save_temp_image(
-                        scaled.base64_data, scaled.mime_type, umo
+                if url is None:
+                    key = (
+                        f"{umo}:desktop"
+                        if scope == "desktop"
+                        else f"{umo}:{pid}:{window_id}"
                     )
-                    try:
-                        await context.context.event.send(
-                            MessageChain().file_image(temp_path)
-                        )
-                    except (OSError, RuntimeError, ValueError) as send_err:
-                        logger.debug(
-                            "Failed to send CU preview to WebChat: %s", send_err
-                        )
+                    self.state.last_captures[key] = {
+                        "scaled": scaled.geometry,
+                        "capture_id": structured.get("capture_id"),
+                    }
+                if send_to_chat and context.context.send_to_user:
+                    await context.context.event.send(
+                        MessageChain().base64_image(scaled.base64_data)
+                    )
+                    summary["sent_to_chat"] = True
 
-            summary: dict[str, Any] = {
-                "ok": True,
-                "scope": "desktop" if is_desktop else "window",
-                "app_name": structured.get("app_name") or target_label,
-                "pid": structured.get("pid", pid),
-                "window_id": structured.get("window_id", window_id),
-                "window_title": structured.get("window_title"),
-                "snapshot_id": snapshot_id,
-                "ui_tree_revision": structured.get("ui_tree_revision"),
-                "capture_id": structured.get("capture_id"),
-                "coordinate_mode": profile.coordinate_mode,
-                "image_size": (
-                    {"width": scaled.geometry.width, "height": scaled.geometry.height}
-                    if scaled is not None
-                    else None
-                ),
-                "truncated": structured.get("truncated"),
-                "degraded_reason": structured.get("degraded_reason"),
-                "tree_markdown": structured.get("tree_markdown")
-                or resp.get("text", ""),
-            }
             content: list[ContentBlock] = [
                 mcp.types.TextContent(type="text", text=_to_json(summary))
             ]
-            if scaled is not None:
+            if scaled is not None and not summary["sent_to_chat"]:
                 content.append(
                     mcp.types.ImageContent(
                         type="image",
@@ -1032,6 +1058,7 @@ class CuClickTool(FunctionTool):
             window_id=window_id,
             element_token=element_token,
             scope=scope,
+            delivery_mode=delivery_mode,
         )
         if err:
             return err
@@ -1187,6 +1214,7 @@ class CuTypeTool(FunctionTool):
             window_id=window_id,
             element_token=element_token,
             scope=scope,
+            delivery_mode=delivery_mode,
         )
         if err:
             return err
@@ -1374,6 +1402,7 @@ class CuScrollDragTool(FunctionTool):
             window_id=window_id,
             element_token=element_token,
             scope=scope,
+            delivery_mode=delivery_mode,
         )
         if err:
             return err
