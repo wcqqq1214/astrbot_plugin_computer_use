@@ -2,7 +2,7 @@
   "metadata": {
     "display_name": "Local Desktop Computer Use",
     "short_desc": "Safely control your local desktop in WebChat via natural language and cua-driver.",
-    "desc": "Control your desktop from AstrBot WebChat with app approvals or Full Access. Supports DeepSeek and GPT models from OpenAI Subscribe."
+    "desc": "Control your local desktop from WebChat with per-app approvals and automatic model detection."
   },
   "pages": {
     "control": {
@@ -70,57 +70,36 @@
   },
   "config": {
     "enabled": {
-      "description": "Enable local desktop Computer Use",
-      "hint": "Master switch (off by default). Once enabled, WebChat admins can invoke desktop control directly in natural language."
+      "description": "Enable local desktop control",
+      "hint": "Only WebChat administrators can control this desktop."
     },
     "permission_mode": {
       "description": "Permission mode",
       "labels": [
-        "Approval Mode (per-app card)",
-        "Full Access (no approval card)"
+        "Approval Mode",
+        "Full Access"
       ],
-      "hint": "Approval Mode prompts an interactive WebChat card for untrusted apps; Full Access executes immediately (WebChat/admin and blocked_apps still apply)."
+      "hint": "Approval Mode asks for confirmation in WebChat for untrusted apps. Full Access skips confirmation. Both modes enforce the blocklist."
     },
     "approval_timeout_seconds": {
       "description": "Approval timeout (seconds)",
-      "hint": "The card disables its buttons and denies the request at expiry. Reopening the chat keeps the original deadline."
-    },
-    "cua_driver_command": {
-      "description": "cua-driver binary path (optional)",
-      "hint": "Leave blank to auto-discover cua-driver from PATH and standard install locations."
-    },
-    "model_profile": {
-      "description": "Model adapter profile",
-      "hint": "This profile sets the screenshot size limit and default coordinates. GPT models from OpenAI Subscribe automatically use the gpt profile. Choose the model in WebChat."
-    },
-    "coordinate_mode": {
-      "description": "Coordinate mode",
-      "hint": "Auto uses screenshot pixels for DeepSeek and GPT, and a 0–1000 grid for Gemini. A manual selection takes precedence."
-    },
-    "screenshot_max_edge": {
-      "description": "Screenshot pre-scale max edge (px)",
-      "hint": "Screenshots also respect AstrBot and model limits. Coordinates refer to the image sent to the model."
-    },
-    "send_screenshot_to_chat": {
-      "description": "Send screenshots to WebChat",
-      "hint": "Show a screenshot preview in this chat. Vision models still receive the screenshot when previews are off."
-    },
-    "blocked_apps": {
-      "description": "Blocked applications",
-      "hint": "Applications always blocked from AI control regardless of permission mode."
+      "hint": "Requests expire automatically. Reopening the chat keeps the original deadline."
     },
     "preapproved_apps": {
       "description": "Pre-approved applications",
-      "hint": "Applications allowed without prompting in Approval Mode."
+      "hint": "Allow these applications without approval in all sessions."
     },
-    "chat_language": {
-      "description": "Chat reply language",
-      "labels": [
-        "Follow system language",
-        "简体中文",
-        "English"
-      ],
-      "hint": "Language for tool errors and approval fallback notices."
+    "blocked_apps": {
+      "description": "Blocked applications",
+      "hint": "Blocked applications take priority over pre-approved applications."
+    },
+    "send_screenshot_to_chat": {
+      "description": "Preview screenshots in WebChat",
+      "hint": "Vision models still receive screenshots when previews are off."
+    },
+    "cua_driver_command": {
+      "description": "cua-driver binary path (optional)",
+      "hint": "Leave blank for automatic discovery. Enter the absolute path only if discovery fails."
     }
   }
 }

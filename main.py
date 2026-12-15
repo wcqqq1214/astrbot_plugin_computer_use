@@ -143,24 +143,18 @@ class ComputerUsePlugin(Star):
             )
             return
 
-        selected = event.get_extra("selected_provider")
-        provider = (
-            self.context.get_provider_by_id(selected)
-            if selected
-            else await self.context.get_using_provider_async(
-                umo=event.unified_msg_origin
+        model = request.model or event.get_extra("selected_model")
+        if not model:
+            selected = event.get_extra("selected_provider")
+            provider = (
+                self.context.get_provider_by_id(selected)
+                if selected
+                else await self.context.get_using_provider_async(
+                    umo=event.unified_msg_origin
+                )
             )
-        )
-        profile_name = self.config.get("model_profile", "deepseek")
-        if provider and provider.provider_config.get("type") == "OpenAI Subscribe":
-            model = (
-                request.model
-                or event.get_extra("selected_model")
-                or provider.get_model()
-            )
-            if model.lower().startswith("gpt-"):
-                profile_name = "gpt"
-        profile = resolve_profile(profile_name, self.config.get("coordinate_mode"))
+            model = provider.get_model() if provider else None
+        profile = resolve_profile(model)
         event.set_extra(PROFILE_KEY, profile)
         trusted = self.policy.trusted_apps(event.unified_msg_origin)
         blocked = sorted(self.policy.blocked_apps())

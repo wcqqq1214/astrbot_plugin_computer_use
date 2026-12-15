@@ -2,7 +2,7 @@
   "metadata": {
     "display_name": "本地桌面控制",
     "short_desc": "通过 cua-driver 在 WebChat 中用自然语言安全操控本机桌面。",
-    "desc": "在 AstrBot WebChat 中用自然语言操控本机桌面，支持按应用审批、无审批模式、DeepSeek 和 OpenAI Subscribe 的 GPT 模型。"
+    "desc": "在 WebChat 中用自然语言操控本机桌面，支持按应用审批，自动识别当前会话的模型。"
   },
   "pages": {
     "control": {
@@ -70,57 +70,36 @@
   },
   "config": {
     "enabled": {
-      "description": "启用本地桌面 Computer Use",
-      "hint": "安全总开关（默认关闭）。开启后，WebChat 管理员即可直接用自然语言调用本机桌面控制。"
+      "description": "启用本地桌面控制",
+      "hint": "仅允许 WebChat 管理员操控本机桌面。"
     },
     "permission_mode": {
-      "description": "桌面权限模式",
+      "description": "权限模式",
       "labels": [
-        "审批模式（按应用弹窗确认）",
+        "审批模式",
         "无审批模式（Full Access）"
       ],
-      "hint": "审批模式下首次操控未信任应用会弹出 WebChat 确认卡片；无审批模式下跳过弹窗直接执行（仍受管理员身份与黑名单限制）。"
+      "hint": "审批模式下，操控未信任的应用需在 WebChat 确认。无审批模式跳过确认，两种模式都受黑名单限制。"
     },
     "approval_timeout_seconds": {
-      "description": "审批卡等待超时（秒）",
-      "hint": "审批卡到期后自动拒绝并禁用按钮，重新打开会话不会延长时间。"
+      "description": "审批超时（秒）",
+      "hint": "超时自动拒绝。重新打开会话不会延长等待时间。"
     },
-    "cua_driver_command": {
-      "description": "cua-driver 可执行文件路径（可选）",
-      "hint": "留空时自动从 PATH 及常见安装路径探测 cua-driver。"
-    },
-    "model_profile": {
-      "description": "模型适配配置",
-      "hint": "此项只设置截图尺寸上限和默认坐标模式。选择 OpenAI Subscribe 的 GPT 时自动使用 gpt 配置。请在 WebChat 中选择模型。"
-    },
-    "coordinate_mode": {
-      "description": "坐标模式",
-      "hint": "auto 跟随模型。DeepSeek 和 GPT 默认使用截图像素，Gemini 默认使用 0–1000 坐标。手动选择优先。"
-    },
-    "screenshot_max_edge": {
-      "description": "截图预缩放最大边长（像素）",
-      "hint": "插件会按此上限、AstrBot 的图片限制和模型限制缩放截图，并按发送后的尺寸定位。"
-    },
-    "send_screenshot_to_chat": {
-      "description": "同步发送截图到 WebChat",
-      "hint": "开启后会在当前会话预览截图。关闭预览后，支持视觉的模型仍会收到截图。"
+    "preapproved_apps": {
+      "description": "预授权应用",
+      "hint": "填写无需审批的应用名称，对所有会话生效。"
     },
     "blocked_apps": {
       "description": "应用黑名单",
-      "hint": "绝对禁止 AI 操控的应用列表（如密码管理器、系统设置等），无论处于何种模式均直接拒绝。"
+      "hint": "禁止操控的应用名称。黑名单优先于预授权。"
     },
-    "preapproved_apps": {
-      "description": "预授权应用列表",
-      "hint": "审批模式下无需再次弹窗即可直接操控的应用名称列表。"
+    "send_screenshot_to_chat": {
+      "description": "在 WebChat 预览截图",
+      "hint": "关闭预览后，视觉模型仍会收到截图。"
     },
-    "chat_language": {
-      "description": "聊天回复语言",
-      "labels": [
-        "跟随系统语言",
-        "简体中文",
-        "English"
-      ],
-      "hint": "工具提示与审批回退文本语言。"
+    "cua_driver_command": {
+      "description": "cua-driver 路径（可选）",
+      "hint": "留空自动查找。仅在无法识别安装位置时填写可执行文件的绝对路径。"
     }
   }
 }

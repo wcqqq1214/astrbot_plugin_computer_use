@@ -1,13 +1,8 @@
-"""Bilingual messages and language resolution for astrbot_plugin_computer_use."""
+"""Bilingual messages for astrbot_plugin_computer_use."""
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Any
-
-SUPPORTED_LANGUAGES = ("zh-CN", "en-US")
-_CURRENT_LANGUAGE: ContextVar[str] = ContextVar("cu_lang", default="zh-CN")
 
 MESSAGES: dict[str, dict[str, str]] = {
     "zh-CN": {
@@ -51,49 +46,6 @@ MESSAGES: dict[str, dict[str, str]] = {
 }
 
 
-def normalize_language(raw: Any) -> str:
-    """Normalize a locale string to a supported language key."""
-    if not isinstance(raw, str):
-        return "zh-CN"
-    lowered = raw.strip().lower().replace("_", "-")
-    if lowered.startswith("en"):
-        return "en-US"
-    if lowered.startswith("zh"):
-        return "zh-CN"
-    return "zh-CN"
-
-
-async def resolve_language(
-    context: Any, umo: str | None, configured: str = "auto"
-) -> str:
-    """Resolve reply language from plugin config or AstrBot config."""
-    if configured in SUPPORTED_LANGUAGES:
-        return configured
-    if context is not None:
-        try:
-            cfg = context.get_config(umo=umo) if umo else context.get_config()
-            if isinstance(cfg, dict):
-                lang = cfg.get("language") or cfg.get("lang")
-                if lang:
-                    return normalize_language(lang)
-        except (AttributeError, KeyError, TypeError, ValueError):
-            return "zh-CN"
-    return "zh-CN"
-
-
-@contextmanager
-def use_language(lang: str):
-    """Temporarily bind the active reply language in a ContextVar."""
-    token = _CURRENT_LANGUAGE.set(normalize_language(lang))
-    try:
-        yield
-    finally:
-        _CURRENT_LANGUAGE.reset(token)
-
-
-def t(key: str, *, lang: str | None = None, **kwargs: Any) -> str:
-    """Format a localized message by key."""
-    resolved = normalize_language(lang) if lang else _CURRENT_LANGUAGE.get()
-    catalog = MESSAGES.get(resolved, MESSAGES["zh-CN"])
-    template = catalog.get(key) or MESSAGES["en-US"].get(key) or key
-    return template.format(**kwargs) if kwargs else template
+def t(key: str, *, lang: str, **kwargs: Any) -> str:
+    """Format a message in the session locale supplied by AstrBot."""
+    return MESSAGES[lang][key].format(**kwargs)

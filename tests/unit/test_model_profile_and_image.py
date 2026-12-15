@@ -13,20 +13,20 @@ from src.model_profile import resolve_profile
 
 
 class ModelProfileAndImageTest(unittest.TestCase):
-    def test_deepseek_profile_defaults_to_image_pixels(self) -> None:
-        profile = resolve_profile("deepseek", "auto")
+    def test_model_name_determines_screenshot_limits_and_coordinates(self) -> None:
+        profile = resolve_profile("deepseek-flash")
         self.assertEqual(profile.name, "deepseek")
         self.assertEqual(profile.coordinate_mode, "image_pixels")
         self.assertIn("Prefer `element_token`", profile.system_instructions)
 
-        gemini = resolve_profile("gemini", "auto")
+        gpt = resolve_profile("vendor/GPT-5.4")
+        self.assertEqual(gpt.screenshot_max_edge, 2048)
+        gemini = resolve_profile("models/gemini-2.5-pro")
         self.assertEqual(gemini.name, "gemini")
         self.assertEqual(gemini.coordinate_mode, "normalized_1000")
-
-        profile = resolve_profile("deepseek", "normalized_1000")
-        self.assertEqual(profile.coordinate_mode, "normalized_1000")
-        self.assertIn("normalized_1000", profile.system_instructions)
-        self.assertNotIn("image_pixels", profile.system_instructions)
+        self.assertIn("normalized_1000", gemini.system_instructions)
+        self.assertNotIn("image_pixels", gemini.system_instructions)
+        self.assertEqual(resolve_profile("local-chat").name, "generic")
 
     def test_screenshot_fits_model_byte_limit_before_coordinate_mapping(self) -> None:
         buf = io.BytesIO()

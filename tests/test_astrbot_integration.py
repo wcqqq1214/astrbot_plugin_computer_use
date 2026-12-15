@@ -135,7 +135,7 @@ class _DummyContext(Context):
     def __init__(self, tmp_dir: Path) -> None:
         self._tool_mgr = FunctionToolManager()
         self._web_apis: list[tuple] = []
-        self._config = {"language": "zh-CN"}
+        self._config = {"platform_settings": {"locale": "zh-CN"}}
         self._tmp_dir = tmp_dir
         self.provider_manager = SimpleNamespace(llm_tools=self._tool_mgr, inst_map={})
         self.current_provider = None
@@ -227,8 +227,6 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                     "permission_mode": "approval",
                     "approval_timeout_seconds": 10,
                     "send_screenshot_to_chat": False,
-                    "model_profile": "deepseek",
-                    "coordinate_mode": "auto",
                 }
             )
             plugin = ComputerUsePlugin(ctx, cfg)
@@ -385,7 +383,7 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(emitted_cards), 2)
 
                 self.assertIsNone(stub_driver.clicks[-1]["capture_id"])
-                cfg["coordinate_mode"] = "normalized_1000"
+                web_event.set_extra("selected_model", "gemini-2.5-pro")
                 await plugin.filter_tools_and_inject_prompt(
                     web_event, ProviderRequest()
                 )
@@ -393,7 +391,7 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                     run_ctx, pid=999, window_id=888, x=500, y=500
                 )
                 self.assertIn("cu_observe", unobserved)
-                cfg["coordinate_mode"] = "auto"
+                web_event.set_extra("selected_model", "deepseek-flash")
                 await plugin.filter_tools_and_inject_prompt(
                     web_event, ProviderRequest()
                 )
@@ -497,6 +495,7 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 )
                 control_tool = next(t for t in plugin._tools if t.name == "cu_control")
 
+                ctx._config["platform_settings"]["locale"] = "en-US"
                 status_out = str(await control_tool.call(run_ctx, action="status"))
                 self.assertTrue(status_out.startswith("error:"))
                 self.assertEqual(len(emitted_cards), 1)
@@ -505,6 +504,7 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 steps_joined = "\n".join(card.data["steps"])  # type: ignore[attr-defined]
                 self.assertIn("astrbot", steps_joined)
                 self.assertIn("enabled", steps_joined)
+                self.assertIn("Administrators", steps_joined)
 
                 deny_mode = str(
                     await control_tool.call(
@@ -540,11 +540,9 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         self.ctx.current_provider = SimpleNamespace(
-            provider_config={"type": "OpenAI Subscribe"},
-            get_model=lambda: "gpt-5.4-mini",
+            get_model=lambda: "vendor/gpt-5.4-mini",
         )
         self.ctx.provider_manager.inst_map["work"] = SimpleNamespace(
-            provider_config={"type": "openai_chat_completion"},
             get_model=lambda: "deepseek-flash",
         )
         driver = _StubDriver()
@@ -563,19 +561,16 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
             status = json.loads(await self.tools["cu_control"].call(run))
             self.assertEqual(status["model_profile"], expected)
 
-        self.ctx.provider_manager.inst_map["subscription"] = self.ctx.current_provider
-        self.ctx.current_provider = self.ctx.provider_manager.inst_map["work"]
-        self.event.set_extra("selected_provider", "subscription")
-        self.plugin.config["coordinate_mode"] = "normalized_1000"
+        self.event.set_extra("selected_model", "deepseek-flash")
         self.ctx._config["provider_settings"] = {
             "image_compress_options": {"max_size": 640}
         }
-        req = ProviderRequest(model="gpt-5.4")
+        req = ProviderRequest(model="gemini-2.5-pro")
         await self.plugin.filter_tools_and_inject_prompt(self.event, req)
         self.assertIn("normalized_1000", req.system_prompt)
-        self.plugin.config["coordinate_mode"] = "auto"
+        self.event.set_extra("selected_model", "gpt-5.4")
         status = json.loads(await self.tools["cu_control"].call(self.run_ctx))
-        self.assertEqual(status["model_profile"], "gpt")
+        self.assertEqual(status["model_profile"], "gemini")
         result = await self.tools["cu_observe"].call(
             self.run_ctx, pid=123, window_id=456
         )

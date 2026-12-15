@@ -35,8 +35,8 @@ from .image_utils import (
     map_coordinates,
     prepare_screenshot,
 )
-from .messages import resolve_language, t
-from .model_profile import PROFILE_KEY, ModelProfile, resolve_profile
+from .messages import t
+from .model_profile import GENERIC_PROFILE, PROFILE_KEY, ModelProfile
 from .policy import PolicyEngine, normalize_app_name
 
 _ACTION_SCOPE = {
@@ -44,6 +44,13 @@ _ACTION_SCOPE = {
     "enum": ["window", "desktop"],
     "description": "Provide a pid or element_token for a window. Set desktop explicitly for desktop actions.",
     "default": "window",
+}
+
+_DELIVERY_MODE = {
+    "type": "string",
+    "enum": ["background", "foreground"],
+    "default": "background",
+    "description": "Background still changes the target window. Use foreground only with the user's permission.",
 }
 
 COMPUTER_USE_TOOL_NAMES = frozenset(
@@ -85,10 +92,7 @@ class DesktopToolState:
 
     def profile_for(self, event: AstrMessageEvent) -> ModelProfile:
         """Reuse the prompt's profile for this turn, including pending approvals."""
-        if profile := event.get_extra(PROFILE_KEY):
-            return profile
-        cfg = self.config_getter()
-        return resolve_profile(cfg.get("model_profile"), cfg.get("coordinate_mode"))
+        return event.get_extra(PROFILE_KEY, GENERIC_PROFILE)
 
     async def stop(self) -> tuple[int, int]:
         """Stop all sessions and discard references owned by the old driver."""
@@ -204,13 +208,8 @@ async def _preflight_and_authorize(
     platform_name = event.get_platform_name()
     is_admin = get_agent_permissions(context).is_admin
 
-    cfg = state.config_getter()
-    state.policy.update_config(cfg)
-    lang = await resolve_language(
-        state.context_getter(),
-        umo,
-        str(cfg.get("chat_language", "auto")),
-    )
+    state.policy.update_config(state.config_getter())
+    lang = await state.context_getter().get_locale(umo=umo)
 
     gate = state.policy.check_gate(
         platform_name=platform_name,
@@ -374,15 +373,10 @@ async def _preflight_and_authorize(
 
 async def _format_and_emit_driver_error(
     state: DesktopToolState,
-    event: Any,
+    event: AstrMessageEvent,
     exc: Exception,
 ) -> str:
-    cfg = state.config_getter()
-    lang = await resolve_language(
-        state.context_getter(),
-        getattr(event, "unified_msg_origin", None),
-        str(cfg.get("chat_language", "auto")),
-    )
+    lang = await state.context_getter().get_locale(umo=event.unified_msg_origin)
     if isinstance(exc, DriverError):
         if exc.code == "driver_missing":
             step = t("step_install_driver", lang=lang)
@@ -816,11 +810,7 @@ class CuObserveTool(FunctionTool):
         limit = normalize_model_image_max_size(
             settings.get("image_compress_options", {}).get("max_size")
         )
-        max_edge = min(
-            max(320, int(cfg.get("screenshot_max_edge", 1280))),
-            limit,
-            profile.screenshot_max_edge,
-        )
+        max_edge = min(limit, profile.screenshot_max_edge)
         send_to_chat = bool(cfg.get("send_screenshot_to_chat", True))
         actor = str(context.context.event.get_sender_id() or "unknown")
         started = time.monotonic()
@@ -995,13 +985,9 @@ class CuClickTool(FunctionTool):
                 "modifiers": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional modifiers: cmd, shift, option, ctrl.",
+                    "description": "Optional cmd, shift, option or ctrl. On macOS these require foreground input.",
                 },
-                "delivery_mode": {
-                    "type": "string",
-                    "enum": ["background", "foreground"],
-                    "default": "background",
-                },
+                "delivery_mode": _DELIVERY_MODE.copy(),
                 "scope": _ACTION_SCOPE.copy(),
             },
         }
@@ -1116,7 +1102,8 @@ class CuTypeTool(FunctionTool):
     state: DesktopToolState = field(kw_only=True, repr=False)
     name: str = "cu_type"
     description: str = (
-        "Insert text or press a key/hotkey in a target element or window."
+        "Type text or press a key or shortcut. Never send browser shortcuts to the user's "
+        "working window during a background task."
     )
     execution_timeout: int | None = 180
     parameters: dict = field(
@@ -1153,11 +1140,7 @@ class CuTypeTool(FunctionTool):
                     "type": "number",
                     "description": "Optional Y coordinate to focus before typing.",
                 },
-                "delivery_mode": {
-                    "type": "string",
-                    "enum": ["background", "foreground"],
-                    "default": "background",
-                },
+                "delivery_mode": _DELIVERY_MODE.copy(),
                 "scope": _ACTION_SCOPE.copy(),
             },
         }
@@ -1331,11 +1314,7 @@ class CuScrollDragTool(FunctionTool):
                 "from_y": {"type": "number", "description": "Drag start Y."},
                 "to_x": {"type": "number", "description": "Drag end X."},
                 "to_y": {"type": "number", "description": "Drag end Y."},
-                "delivery_mode": {
-                    "type": "string",
-                    "enum": ["background", "foreground"],
-                    "default": "background",
-                },
+                "delivery_mode": _DELIVERY_MODE.copy(),
                 "scope": _ACTION_SCOPE.copy(),
             },
         }

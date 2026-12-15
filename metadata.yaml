@@ -1,7 +1,7 @@
 name: astrbot_plugin_computer_use
 display_name: 本地桌面控制
 short_desc: 通过 cua-driver 在 WebChat 中用自然语言安全操控本机桌面。
-desc: 在 AstrBot WebChat 中用自然语言操控本机桌面，支持按应用审批、无审批模式、DeepSeek 和 OpenAI Subscribe 的 GPT 模型。
+desc: 在 WebChat 中用自然语言操控本机桌面，支持按应用审批，自动识别当前会话的模型。
 version: 0.1.0
 author: wcqqq1214
 repo: https://github.com/wcqqq1214/astrbot_plugin_computer_use
@@ -9,8 +9,7 @@ category: agent
 tags:
   - computer-use
   - cua-driver
-  - deepseek
-  - gpt
+  - webchat
   - desktop
   - mcp
 astrbot_version: ">=4.30.0"

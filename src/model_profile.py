@@ -14,8 +14,8 @@ class ModelProfile:
     """Screenshot limits and coordinates shared by the tools for one turn."""
 
     name: str
-    coordinate_mode: CoordinateMode
-    screenshot_max_edge: int
+    coordinate_mode: CoordinateMode = "image_pixels"
+    screenshot_max_edge: int = 2560
 
     @property
     def system_instructions(self) -> str:
@@ -26,21 +26,27 @@ class ModelProfile:
         )
 
 
-_DEFAULT_MODES: dict[str, CoordinateMode] = {
-    "deepseek": "image_pixels",
-    "gpt": "image_pixels",
-    "generic": "image_pixels",
-    "claude": "image_pixels",
-    "gemini": "normalized_1000",
+GENERIC_PROFILE = ModelProfile("generic")
+_PROFILES = {
+    "deepseek": ModelProfile("deepseek"),
+    "gpt": ModelProfile("gpt", screenshot_max_edge=2048),
+    "claude": ModelProfile("claude"),
+    "gemini": ModelProfile("gemini", coordinate_mode="normalized_1000"),
 }
 
 _WORKFLOW = (
     "For local desktop tasks, wait for each tool result before choosing the next action. "
-    "Start with `cu_list_windows` (filter by app if known), then `cu_observe` with both pid and window_id. "
+    "Start with `cu_list_windows` (filter by app if known). "
+    "For background browsing, first identify a separate window dedicated to this task. "
+    "If only the user's working window is available, STOP and ask the user to designate "
+    "another window before sending any input. Even background clicks and shortcuts "
+    "(Cmd+T, Cmd+L, tab switching) change the visible page or focus. "
+    "Use `cu_observe` with both pid and window_id. "
     "Use the screenshot with the Accessibility tree when available. "
     "Prefer `element_token` from the latest tree (snapshot_id:row, e.g. s00000001:12) "
     'with delivery_mode="background" for `cu_click` and `cu_type`. '
     'For macOS shortcuts use `cu_type` with keys such as ["cmd", "c"]. '
+    "Ask before using foreground input or the desktop if background input fails. "
     "Use coordinates only for controls missing from the tree. Keep the same pid and window_id. "
     'Use scope="desktop" only for actions on a full desktop observation. '
     'Verify changes with `cu_observe` (since="latest" for a window diff) before repeating an action. '
@@ -54,25 +60,14 @@ _COORDINATES = {
 }
 
 
-def resolve_profile(
-    profile_name: str | None,
-    coordinate_mode_override: str | None = "auto",
-) -> ModelProfile:
-    """Resolve the screenshot settings for one desktop turn.
+def resolve_profile(model: str | None) -> ModelProfile:
+    """Resolve desktop settings from the current model ID.
 
     Args:
-        profile_name: Model family selected for this request.
-        coordinate_mode_override: Explicit coordinate mode or the profile default.
+        model: Model ID for this turn, optionally prefixed with a provider path.
 
     Returns:
-        The profile shared by the prompt and all tools in this turn.
+        Settings shared by the prompt and tools. Unknown models use image pixels.
     """
-    name = (profile_name or "deepseek").strip().lower()
-    if name not in _DEFAULT_MODES:
-        name = "deepseek"
-    mode = _DEFAULT_MODES[name]
-    if coordinate_mode_override == "image_pixels":
-        mode = "image_pixels"
-    elif coordinate_mode_override == "normalized_1000":
-        mode = "normalized_1000"
-    return ModelProfile(name, mode, screenshot_max_edge=2048 if name == "gpt" else 2560)
+    family = (model or "").strip().lower().rsplit("/", 1)[-1].partition("-")[0]
+    return _PROFILES.get(family, GENERIC_PROFILE)
