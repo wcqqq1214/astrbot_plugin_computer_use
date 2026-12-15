@@ -42,7 +42,7 @@
       "claude",
       "gemini"
     ],
-    "hint": "使用 OpenAI Subscribe 的 GPT 时自动切换为 gpt。其他模型使用这里的设置，默认为 deepseek。"
+    "hint": "此项只设置截图尺寸上限和默认坐标模式。选择 OpenAI Subscribe 的 GPT 时自动使用 gpt 配置。请在 WebChat 中选择模型。"
   },
   "coordinate_mode": {
     "description": "坐标模式",

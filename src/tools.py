@@ -819,7 +819,7 @@ class CuObserveTool(FunctionTool):
         max_edge = min(
             max(320, int(cfg.get("screenshot_max_edge", 1280))),
             limit,
-            2048 if profile.name == "gpt" else 2560,
+            profile.screenshot_max_edge,
         )
         send_to_chat = bool(cfg.get("send_screenshot_to_chat", True))
         actor = str(context.context.event.get_sender_id() or "unknown")

@@ -91,7 +91,7 @@
     },
     "model_profile": {
       "description": "Model adapter profile",
-      "hint": "GPT models from OpenAI Subscribe use gpt automatically. Other models use this setting, which defaults to deepseek."
+      "hint": "This profile sets the screenshot size limit and default coordinates. GPT models from OpenAI Subscribe automatically use the gpt profile. Choose the model in WebChat."
     },
     "coordinate_mode": {
       "description": "Coordinate mode",

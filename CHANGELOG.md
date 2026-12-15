@@ -2,8 +2,10 @@
 
 ## [Unreleased]
 
+- 各模型共用桌面操作提示，模型选择、请求重试和回退由 AstrBot 负责。
 - 在 WebChat 中自动识别 OpenAI Subscribe 的 GPT 模型，保留 DeepSeek 默认配置。按实际发送的截图尺寸映射坐标，统一手动坐标设置和窗口双击行为。
 - 审批卡显示组合键、输入位置、滚动单位和拖拽起止坐标，超时后禁用操作。
+- Share desktop instructions across models and leave model selection, retries and fallback to AstrBot.
 - Detect GPT models from OpenAI Subscribe per turn while keeping DeepSeek as the default. Align screenshot coordinates with model input limits, manual coordinate settings and window double-clicks.
 - Show modifiers, typing positions, scroll units and drag endpoints on approval cards. Disable expired requests.
 

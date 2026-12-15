@@ -97,13 +97,15 @@ Switch anytime using **any of 3 synchronized paths**:
 
 ## Multi-model adaptation
 
-The plugin exposes 7 focused tools (`cu_control`, `cu_list_windows`, `cu_observe`, `cu_click`, `cu_type`, `cu_scroll_drag`, `cu_window_action`), preferring Accessibility `element_token` + background delivery and falling back to screenshot coordinates on custom/canvas UIs.
+Choose the model in WebChat. AstrBot handles retries and any model fallback you configure. The plugin sets the screenshot size limit and default coordinates at the start of each turn. These settings stay fixed for the turn even if AstrBot switches providers.
+
+All models share the same desktop instructions and seven tools (`cu_control`, `cu_list_windows`, `cu_observe`, `cu_click`, `cu_type`, `cu_scroll_drag`, `cu_window_action`). They use Accessibility element tokens for background actions and screenshot coordinates for controls without a token, such as a canvas.
 
 ### GPT via OpenAI Subscribe
 
 Sign in through [OpenAI OAuth](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth) and select an **OpenAI Subscribe** model whose name starts with `gpt-` in WebChat. The plugin selects the `gpt` profile for that turn. It uses AstrBot's function calls and image input, so you can leave the OAuth plugin's image generation setting (`image_enabled`) off.
 
-Switch back to `deepseek-flash` and the plugin uses `model_profile` again. The default is `deepseek`. To check the current profile and coordinates, ask WebChat to run `cu_control(action="status")`.
+Switch back to `deepseek-flash` and the plugin uses `model_profile` again. The default is `deepseek`. To check the current screenshot profile and coordinates, ask WebChat to run `cu_control(action="status")`.
 
 ### Coordinates
 

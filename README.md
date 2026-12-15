@@ -99,13 +99,15 @@ macOS 上安装后请执行 `cua-driver permissions grant`，在 **系统设置 
 
 ## 多模型适配说明
 
-插件提供 7 个收敛后的工具：`cu_control`、`cu_list_windows`、`cu_observe`、`cu_click`、`cu_type`、`cu_scroll_drag`、`cu_window_action`，优先走无障碍元素（`element_token` + 后台操作不抢焦点），画布/自定义界面再回退到截图坐标。
+在 WebChat 中选择模型。AstrBot 负责请求重试，并按你的配置决定是否使用备用模型。插件在每轮开始时确定截图尺寸上限和默认坐标模式。即使 AstrBot 中途换用备用模型，这两项设置也保持不变。
+
+所有模型共用同一套操作提示和 7 个工具（`cu_control`、`cu_list_windows`、`cu_observe`、`cu_click`、`cu_type`、`cu_scroll_drag`、`cu_window_action`）。操作时优先用无障碍元素标识 `element_token` 在后台执行。画布等控件没有元素标识时，使用截图坐标。
 
 ### 通过 OpenAI Subscribe 使用 GPT
 
 用 [OpenAI 订阅登录插件](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth) 登录，在 WebChat 中选择 **OpenAI Subscribe** 下名称以 `gpt-` 开头的模型。本轮会自动使用 `gpt` 配置。截图通过 AstrBot 的工具结果传给模型，无需开启 OAuth 插件的生图功能 `image_enabled`。
 
-切回 `deepseek-flash` 后，插件继续使用 `model_profile` 设置，默认为 `deepseek`。可以让 WebChat 调用 `cu_control(action="status")` 查看本轮的模型配置和坐标模式。
+切回 `deepseek-flash` 后，插件继续使用 `model_profile` 设置，默认为 `deepseek`。可以让 WebChat 调用 `cu_control(action="status")` 查看本轮使用的截图配置和坐标模式。
 
 ### 截图坐标
 
