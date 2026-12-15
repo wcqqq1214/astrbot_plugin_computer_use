@@ -965,7 +965,11 @@ class CuObserveTool(FunctionTool):
                     if send_to_chat and screenshot.image:
                         scaled = screenshot.image
                         page_id = None
-                elif send_to_chat or screenshot.sent or screenshot.image is None:
+                elif (
+                    (screenshot.sent and url)
+                    or (send_to_chat and not screenshot.sent)
+                    or screenshot.image is None
+                ):
                     scaled = screenshot.image
                     page_id = screenshot.page_id
         else:
@@ -1108,7 +1112,9 @@ class CuObserveTool(FunctionTool):
                 )
                 if web:
                     if screenshot and page_id == screenshot.page_id:
-                        screenshot.image = scaled
+                        if screenshot.image != scaled:
+                            screenshot.sent = False
+                            screenshot.image = scaled
                     else:
                         screenshot = _WebScreenshot(scaled, page_id)
                         pages.images[page_key] = screenshot

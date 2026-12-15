@@ -94,7 +94,6 @@ class _Page:
                 })();""",
             )
         await self.call("Page.navigate", url=url, wait_for="Page.domContentEventFired")
-        await self.call("Page.disable")
 
     async def screenshot(self) -> str:
         """Let delayed page scripts run, then return Chrome's base64 PNG."""
@@ -311,7 +310,14 @@ class WebBrowser:
             DriverError: This page has expired or Chrome cannot capture it.
         """
         async with self._operation():
-            return await self._page(session, page_id).screenshot()
+            page = self._page(session, page_id)
+            image = await page.screenshot()
+            # A click can open a window after a fetch finishes during observation.
+            if page.popup_url:
+                url, page.popup_url = page.popup_url, None
+                await page.call("Page.navigate", url=url)
+                image = await page.screenshot()
+            return image
 
     async def interact(
         self,
@@ -358,8 +364,7 @@ class WebBrowser:
                     yDistance=0 if horizontal else distance,
                 )
                 return
-            page.popup_url = None
-            await page.call("Page.enable")
+
             if x is not None:
                 for kind in ("mousePressed", "mouseReleased"):
                     await page.call(
@@ -389,7 +394,7 @@ class WebBrowser:
                 budget=100,
                 wait_for="Emulation.virtualTimeBudgetExpired",
             )
-            await page.call("Page.disable")
             # Hidden targets cannot open tabs. Follow the requested link in place.
             if page.popup_url:
-                await page.call("Page.navigate", url=page.popup_url)
+                url, page.popup_url = page.popup_url, None
+                await page.call("Page.navigate", url=url)

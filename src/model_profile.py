@@ -49,7 +49,7 @@ _WORKFLOW = (
     "and wait for the user to finish manually. Never request or enter credentials. "
     "For an app or an already open page, start with `cu_list_windows` (filter by app if known), "
     "then use `cu_observe` with both pid and window_id. "
-    "Only set send_to_chat=true as the final step when the user requests a screenshot. "
+    "Send only requested screenshots. For a later view, observe the same page_id again before sending. "
     "On sent_to_chat=true, confirm delivery without resending or guessing unseen content. "
     "Never relay cached observations via send_message_to_user or print their paths. "
     "Prefer `element_token` from the latest tree (snapshot_id:row, e.g. s00000001:12) "
