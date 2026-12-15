@@ -42,7 +42,7 @@ _WORKFLOW = (
     "If the user also asks about page content, first read it with `cu_observe(url=...)` and send_to_chat=false. "
     "Use its page_id to continue with cu_click(x,y), cu_type(text and/or key=return), cu_scroll_drag or cu_observe. "
     "Keep page_id on every call and omit window targets. After input, observe that page again. "
-    "Finish with the same page_id or URL and profile and send_to_chat=true to send the exact image you read. "
+    "Send the exact preview with send_to_chat=true and its page_id. Only if there is no page_id, repeat the URL and profile. "
     "Only for explicit requests to use the user's personal Chrome login, use cu_observe(url=..., browser_profile='user') "
     "for a one-time hidden capture. If unavailable, explain and stop. "
     "Only if asked to open a sign-in window, use cu_window_action(action='browser_login', url=...) "

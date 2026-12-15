@@ -872,7 +872,7 @@ class CuObserveTool(FunctionTool):
                 },
                 "send_to_chat": {
                     "type": "boolean",
-                    "description": "Send the screenshot to this chat and return only a receipt. For a screenshot alone, set true immediately. For analysis too, inspect first and send the same URL last.",
+                    "description": "Send the screenshot to this chat and return only a receipt. For a screenshot alone, set true immediately. For analysis too, inspect first, then send by page_id when available.",
                     "default": False,
                 },
                 "pid": {"type": "integer", "description": "Target process ID."},
@@ -1106,8 +1106,13 @@ class CuObserveTool(FunctionTool):
                         screenshot = _WebScreenshot(scaled, page_id)
                         pages.images[page_key] = screenshot
                     if page_id:
+                        # A new turn has no URL alias for an existing page yet.
+                        if url is None:
+                            url = self.state.last_captures[f"{umo}:web"]["url"]
+                            pages.images[browser_profile, url] = screenshot
                         pages.images[browser_profile, page_id] = screenshot
                         self.state.last_captures[f"{umo}:web"] = {
+                            "url": url,
                             "page_id": page_id,
                             "scaled": scaled.geometry,
                         }

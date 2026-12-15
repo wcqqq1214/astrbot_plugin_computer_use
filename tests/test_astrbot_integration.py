@@ -44,6 +44,7 @@ from astrbot_plugin_computer_use.src.tools import COMPUTER_USE_TOOL_NAMES
 async def _browser_site():
     """Provide an isolated sign-in, delayed content, and a new-tab search form."""
     visits = []
+    release_image = asyncio.Event()
 
     async def serve(reader, writer):
         request = await reader.read(4096)
@@ -58,6 +59,20 @@ async def _browser_site():
         elif path == b"/account":
             visits.append(b"session=member" in request)
             body = b"<script>setTimeout(() => document.body.style.background = 'lime', 1600)</script>"
+        elif path == b"/stall":
+            await release_image.wait()
+            writer.close()
+            return
+        elif path == b"/post":
+            body = (
+                b"<form action=/result method=post target=_blank>"
+                b"<input name=q value=Tokyo type=hidden>"
+                b"<button style='width:200px;height:100px'>Go</button></form>"
+                b"<img src=/stall>"
+            )
+        elif path == b"/result":
+            visits.append((request.split()[0], request.split(b"\r\n\r\n")[1]))
+            body = b"Done"
         elif path == b"/form":
             body = b"<form action=/search target=_blank><input name=q style='width:100%;height:100px'></form>"
         elif path == b"/search?q=Tokyo":
@@ -73,7 +88,10 @@ async def _browser_site():
         writer.close()
 
     async with await asyncio.start_server(serve, "127.0.0.1", 0) as server:
-        yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", visits
+        try:
+            yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", visits
+        finally:
+            release_image.set()
 
 
 class _StubDriver:
@@ -701,6 +719,19 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(
         Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"
     )
+    async def test_slow_image_does_not_block_capture_or_new_tab_post(self) -> None:
+        async with _browser_site() as (origin, visits):
+            observe = self.tools["cu_observe"]
+            async with asyncio.timeout(10):
+                preview = await observe.call(self.run_ctx, url=origin + "/post")
+            page_id = json.loads(preview.content[0].text)["page_id"]
+            await self.tools["cu_click"].call(self.run_ctx, page_id=page_id, x=50, y=40)
+            await observe.call(self.run_ctx, page_id=page_id)
+            self.assertEqual(visits, [(b"POST", b"q=Tokyo")])
+
+    @unittest.skipUnless(
+        Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"
+    )
     async def test_managed_page_input_updates_the_screenshot_only_in_its_chat(
         self,
     ) -> None:
@@ -729,6 +760,15 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
             with Image.open(io.BytesIO(data)) as img:
                 red, green, _ = img.convert("RGB").getpixel((50, 50))
                 self.assertGreater(green, red)
+
+            event = _DummyEvent()
+            next_turn = ContextWrapper(
+                context=AstrAgentContext(context=self.ctx, event=event)
+            )
+            result = await observe.call(next_turn, page_id=page_id)
+            await observe.call(next_turn, url=origin + "/form", send_to_chat=True)
+            (image,) = event.sent[0].chain
+            self.assertEqual(await image.convert_to_base64(), result.content[1].data)
 
     @unittest.skipUnless(
         Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"

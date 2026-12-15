@@ -57,7 +57,7 @@ class _Page:
                     self.popup_url = popup["url"]
         return result
 
-    async def navigate(self, url: str) -> None:
+    async def navigate(self, url: str, *, managed: bool) -> None:
         """Open a hidden target that Chrome removes when this connection closes."""
         target = await self.call(
             "Target.createTarget", url="about:blank", hidden=True, background=True
@@ -74,7 +74,20 @@ class _Page:
             mobile=False,
         )
         await self.call("Page.enable")
-        await self.call("Page.navigate", url=url, wait_for="Page.loadEventFired")
+        if managed:
+            # Submit in place so Chrome preserves the form method and body.
+            await self.call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                worldName="computer-use",
+                source="""addEventListener("submit", event => {
+                    const button = event.submitter;
+                    const form = event.target;
+                    const target = button?.getAttribute("formtarget") ?? form.target;
+                    if (target.toLowerCase() === "_blank")
+                        (button ?? form).setAttribute(button ? "formtarget" : "target", "_self");
+                }, true);""",
+            )
+        await self.call("Page.navigate", url=url, wait_for="Page.domContentEventFired")
         await self.call("Page.disable")
 
     async def screenshot(self) -> str:
@@ -248,7 +261,7 @@ class WebBrowser:
             )
             page = _Page(socket)
             try:
-                await page.navigate(url)
+                await page.navigate(url, managed=profile == "managed")
                 data = await page.screenshot()
                 if profile == "user":
                     return data, None
@@ -355,6 +368,13 @@ class WebBrowser:
                         windowsVirtualKeyCode=13,
                         text="\r" if kind == "keyDown" else "",
                     )
+            # Let queued form submissions run even if a resource is still pending.
+            await page.call(
+                "Emulation.setVirtualTimePolicy",
+                policy="advance",
+                budget=100,
+                wait_for="Emulation.virtualTimeBudgetExpired",
+            )
             await page.call("Page.disable")
             # Hidden targets cannot open tabs. Follow the requested link in place.
             if page.popup_url:
