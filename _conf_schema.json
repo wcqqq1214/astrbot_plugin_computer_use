@@ -17,7 +17,7 @@
       "审批模式",
       "跳过应用审批（Full Access）"
     ],
-    "hint": "Full Access 跳过应用审批。前台输入、整屏输入和操作已有浏览器窗口仍需逐次确认。"
+    "hint": "Full Access 跳过应用审批。前台或整屏输入、操作已有浏览器窗口、借用日常 Chrome 登录态和打开登录窗口都需逐次确认。"
   },
   "approval_timeout_seconds": {
     "description": "审批超时（秒）",

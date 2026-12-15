@@ -20,7 +20,6 @@ from astrbot.core.agent.runtime import get_agent_permissions
 from astrbot.core.agent.tool import ToolExecResult
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.message.message_event_result import MessageChain
-from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.media_utils import (
     MODEL_IMAGE_MAX_BYTES,
     normalize_model_image_max_size,
@@ -30,6 +29,7 @@ from mcp.types import ContentBlock
 from .approval import ApprovalManager
 from .audit import AuditLogger
 from .driver.base import DesktopDriver, DriverError
+from .driver.browser import WebBrowser
 from .image_utils import (
     ScaledImage,
     map_coordinates,
@@ -40,6 +40,10 @@ from .model_profile import GENERIC_PROFILE, PROFILE_KEY, ModelProfile
 from .policy import PolicyEngine, normalize_app_name
 
 _PAGE_CAPTURES_KEY = "astrbot_plugin_computer_use.page_captures"
+_WEB_PAGE = {
+    "type": "string",
+    "description": "Managed background page_id returned by cu_observe. Use without desktop or window targets.",
+}
 
 _ACTION_SCOPE = {
     "type": "string",
@@ -69,11 +73,17 @@ COMPUTER_USE_TOOL_NAMES = frozenset(
 
 
 @dataclass(repr=False)
+class _WebScreenshot:
+    image: ScaledImage | None
+    page_id: str | None
+    sent: bool = False
+
+
+@dataclass(repr=False)
 class _PageCaptures:
     """Hold this message's screenshots without logging their URLs or image data."""
 
-    images: dict[str, ScaledImage] = field(default_factory=dict)
-    sent: set[str] = field(default_factory=set)
+    images: dict[tuple[str, str], _WebScreenshot] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -93,10 +103,12 @@ class DesktopToolState:
     approval: ApprovalManager
     audit: AuditLogger
     driver: DesktopDriver
+    browser_root: Path
     module_name: str
     config_getter: Any
     context_getter: Any
     mode_setter: Callable[[str], str]
+    browsers: dict[str, WebBrowser] = field(default_factory=dict)
     snapshots: dict[tuple[str, str], WindowSnapshot] = field(default_factory=dict)
     last_captures: dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -104,13 +116,31 @@ class DesktopToolState:
         """Reuse the prompt's profile for this turn, including pending approvals."""
         return event.get_extra(PROFILE_KEY, GENERIC_PROFILE)
 
+    def browser_for(self, event: AstrMessageEvent) -> WebBrowser:
+        """Reuse login state across one administrator's WebChat conversations.
+
+        Args:
+            event: Authorized WebChat event.
+
+        Returns:
+            Browser for this administrator, with chat-specific page handles.
+        """
+        actor = event.get_sender_id()
+        if actor not in self.browsers:
+            directory = uuid.uuid5(uuid.NAMESPACE_URL, f"webchat:{actor}").hex
+            self.browsers[actor] = WebBrowser(self.browser_root / directory)
+        return self.browsers[actor]
+
     async def stop(self) -> tuple[int, int]:
         """Stop all sessions and discard references owned by the old driver."""
         cleared = self.policy.clear_all()
         cancelled = self.approval.cancel_all()
         self.snapshots.clear()
         self.last_captures.clear()
-        await self.driver.stop()
+        browsers, self.browsers = self.browsers, {}
+        await asyncio.gather(
+            self.driver.stop(), *(browser.stop() for browser in browsers.values())
+        )
         return cleared, cancelled
 
     async def resolve_app_name(
@@ -201,6 +231,7 @@ async def _preflight_and_authorize(
     scope: str | None = None,
     delivery_mode: str | None = None,
     skip_app_gate: bool = False,
+    reuse_web_capture: bool = False,
 ) -> tuple[str | None, str | None]:
     """Enforce platform/admin/lease/app-consent before calling the driver."""
     event = context.context.event
@@ -256,7 +287,7 @@ async def _preflight_and_authorize(
     if is_desktop_wide:
         if app_name or element_token or pid is not None or window_id is not None:
             return None, "error: Use either a desktop or a window target."
-        target_label = "Desktop"
+        target_label: str | None = "Desktop"
     else:
         try:
             target_label = await state.resolve_app_name(
@@ -269,11 +300,11 @@ async def _preflight_and_authorize(
             )
         except DriverError as exc:
             return None, await _format_and_emit_driver_error(state, event, exc)
-        if not target_label:
-            return (
-                None,
-                "error: Cannot verify the application. Refresh the target before retrying.",
-            )
+    if not target_label:
+        return (
+            None,
+            "error: Cannot verify the application. Refresh the target before retrying.",
+        )
 
     decision = state.policy.check_app(
         umo,
@@ -306,6 +337,10 @@ async def _preflight_and_authorize(
             "error: The app name does not match the driver target. Refresh the target.",
         )
 
+    if reuse_web_capture:
+        return target_label, None
+    if scope in {"user_browser", "browser_login"}:
+        decision = "need_once"
     if decision in {"need_approval", "need_once"}:
         args_summary = {k: v for k, v in args_summary.items() if v is not None}
         timeout_sec = state.policy.approval_timeout_seconds
@@ -436,6 +471,95 @@ def _resolve_mapped_xy(
         x, y, coord_mode=coord_mode, scaled=capture_info.get("scaled")
     )
     return mapped_x, mapped_y, capture_info
+
+
+async def _web_input(
+    state: DesktopToolState,
+    context: ContextWrapper[AstrAgentContext],
+    tool_name: str,
+    page_id: str,
+    args: dict[str, Any],
+    app_name: str | None,
+    text: str | None = None,
+) -> str:
+    """Keep managed page actions out of the native desktop input path."""
+    if (
+        app_name
+        or args["pid"] is not None
+        or args["window_id"] is not None
+        or args.get("element_token")
+        or args["scope"] != "window"
+        or args["delivery_mode"] != "background"
+    ):
+        return (
+            "error: Use page_id alone without a desktop, window or foreground target."
+        )
+    if (
+        args.get("button", "left") != "left"
+        or args.get("clicks", 1) != 1
+        or args.get("modifiers")
+        or args.get("keys")
+        or args.get("key") not in (None, "return", "enter")
+        or args.get("action") == "drag"
+    ):
+        return "error: Background pages support a single left click, text, Enter or scrolling."
+    x, y = args.get("x"), args.get("y")
+    if (x is None) != (y is None):
+        return "error: Provide both x and y."
+    event = context.context.event
+    umo = event.unified_msg_origin
+    capture = state.last_captures.get(f"{umo}:web")
+    if not capture or capture["page_id"] != page_id:
+        return "error: Open the page in this chat with cu_observe first."
+    args.update(scope="webpage", page_id=page_id)
+    _, err = await _preflight_and_authorize(
+        state,
+        context,
+        tool_name=tool_name,
+        args_summary=args,
+        app_name="Google Chrome",
+        scope="webpage",
+    )
+    if err:
+        return err
+    if x is not None and y is not None:
+        x, y = map_coordinates(
+            x,
+            y,
+            coord_mode=state.profile_for(event).coordinate_mode,
+            scaled=capture["scaled"],
+        )
+    started = time.monotonic()
+    try:
+        await state.browser_for(event).interact(
+            umo,
+            page_id,
+            x=x,
+            y=y,
+            text=text,
+            key=args.get("key"),
+            direction=args.get("direction"),
+            amount=args.get("amount", 3),
+            by=args.get("by", "line"),
+        )
+        pages = event.get_extra(_PAGE_CAPTURES_KEY)
+        if pages and (shot := pages.images.get(("managed", page_id))):
+            shot.image = None
+            shot.sent = False
+    except DriverError as exc:
+        err = await _format_and_emit_driver_error(state, event, exc)
+    state.audit.record(
+        phase="error" if err else "submit",
+        umo=umo,
+        actor=event.get_sender_id(),
+        tool=tool_name,
+        app="Google Chrome",
+        args_summary=args,
+        duration_ms=int((time.monotonic() - started) * 1000),
+        ok=not err,
+        error=err,
+    )
+    return err or _to_json({"ok": True, "page_id": page_id})
 
 
 @dataclass
@@ -728,7 +852,7 @@ class CuObserveTool(FunctionTool):
     state: DesktopToolState = field(kw_only=True, repr=False)
     name: str = "cu_observe"
     description: str = (
-        "Capture a webpage by URL in a fresh headless browser, a window by pid + window_id, "
+        "Capture a background webpage by URL or page_id, a window by pid + window_id, "
         "or the desktop with no target. Use send_to_chat=true to deliver a requested screenshot directly."
     )
     execution_timeout: int | None = 180
@@ -738,7 +862,13 @@ class CuObserveTool(FunctionTool):
             "properties": {
                 "url": {
                     "type": "string",
-                    "description": "HTTP(S) page to open and capture privately without changing any open tab. No login state or interactive window.",
+                    "description": "Open an HTTP(S) URL in a hidden page without changing existing tabs.",
+                },
+                "page_id": _WEB_PAGE,
+                "browser_profile": {
+                    "type": "string",
+                    "enum": ["managed", "user"],
+                    "description": "Default managed reuses the admin's separate login. Use user only for an explicitly requested personal Chrome session. It requires approval and only captures a new hidden page.",
                 },
                 "send_to_chat": {
                     "type": "boolean",
@@ -791,17 +921,46 @@ class CuObserveTool(FunctionTool):
         max_elements: int = 250,
         url: str | None = None,
         send_to_chat: bool = False,
+        browser_profile: str = "managed",
+        page_id: str | None = None,
     ) -> ToolExecResult:
-        if url is not None:
+        event = context.context.event
+        web = url is not None or page_id is not None
+        screenshot = None
+        scaled: ScaledImage | None = None
+        if browser_profile not in {"managed", "user"} or (
+            browser_profile == "user" and not url
+        ):
+            return "error: Select managed or provide a URL for the user profile."
+        if web:
             if pid is not None or window_id is not None or app_name:
-                return "error: Provide a URL without a window or app."
-            page = urlsplit(url)
-            if page.scheme not in {"http", "https"} or not page.hostname:
-                return "error: Web screenshots require an HTTP or HTTPS URL."
-            url = page._replace(path=page.path or "/").geturl()
-            scope = "webpage"
+                return "error: Provide a webpage without a window or app."
             app_name = "Google Chrome"
-            args = {"web_host": page.hostname, "send_to_chat": send_to_chat}
+            scope = "webpage"
+            args = {"browser_profile": browser_profile, "send_to_chat": send_to_chat}
+            if url is not None and page_id is None:
+                page = urlsplit(url)
+                if (
+                    page.scheme not in {"http", "https"}
+                    or not page.hostname
+                    or page.username is not None
+                ):
+                    return "error: Web screenshots require an HTTP or HTTPS URL without credentials."
+                url = page._replace(path=page.path or "/").geturl()
+                args["web_host"] = page.netloc
+                page_key = (browser_profile, url)
+            elif page_id and url is None:
+                args["page_id"] = page_id
+                page_key = (browser_profile, page_id)
+            else:
+                return "error: Use either a URL or a page_id."
+            pages = event.get_extra(_PAGE_CAPTURES_KEY) or _PageCaptures()
+            screenshot = pages.images.get(page_key)
+            if screenshot and (
+                send_to_chat or screenshot.sent or screenshot.image is None
+            ):
+                scaled = screenshot.image
+                page_id = screenshot.page_id
         else:
             if (pid is None) != (window_id is None):
                 return "error: A window observation requires both pid and window_id."
@@ -825,12 +984,12 @@ class CuObserveTool(FunctionTool):
             app_name=app_name,
             pid=pid,
             window_id=window_id,
-            scope=scope,
+            scope="user_browser" if browser_profile == "user" else scope,
+            reuse_web_capture=scaled is not None,
         )
-        if err:
+        if target_label is None:
             return err
 
-        event = context.context.event
         umo = event.unified_msg_origin
         profile = self.state.profile_for(event)
         settings = (
@@ -852,14 +1011,19 @@ class CuObserveTool(FunctionTool):
         }
         try:
             raw_image = None
-            scaled: ScaledImage | None = None
-            if url is not None:
-                pages = event.get_extra(_PAGE_CAPTURES_KEY) or _PageCaptures()
-                if send_to_chat or url in pages.sent:
-                    scaled = pages.images.get(url)
+            if web:
                 if scaled is None:
-                    raw_image = await self.state.driver.capture_webpage(
-                        url=url, temp_dir=Path(get_astrbot_temp_path())
+                    browser = self.state.browser_for(event)
+                    if page_id:
+                        raw_image = await browser.observe(umo, page_id)
+                    elif url:
+                        raw_image, page_id = await browser.capture(
+                            session=umo, url=url, profile=browser_profile
+                        )
+                summary["browser_profile"] = browser_profile
+                if page_id:
+                    summary.update(
+                        page_id=page_id, coordinate_mode=profile.coordinate_mode
                     )
             else:
                 # The driver resolves "latest" across sessions even with distinct session IDs.
@@ -900,7 +1064,12 @@ class CuObserveTool(FunctionTool):
                 for stale_id in structured.get("invalidated_snapshot_ids", []):
                     self.state.snapshots.pop((umo, stale_id), None)
                 snapshot_id = structured.get("snapshot_id")
-                if snapshot_id and include_tree and scope == "window":
+                if (
+                    snapshot_id
+                    and include_tree
+                    and pid is not None
+                    and window_id is not None
+                ):
                     self.state.snapshots[umo, snapshot_id] = WindowSnapshot(
                         pid,
                         window_id,
@@ -930,8 +1099,18 @@ class CuObserveTool(FunctionTool):
                     max_edge=max_edge,
                     max_bytes=MODEL_IMAGE_MAX_BYTES,
                 )
-                if url is not None:
-                    pages.images[url] = scaled
+                if web:
+                    if screenshot and page_id == screenshot.page_id:
+                        screenshot.image = scaled
+                    else:
+                        screenshot = _WebScreenshot(scaled, page_id)
+                        pages.images[page_key] = screenshot
+                    if page_id:
+                        pages.images[browser_profile, page_id] = screenshot
+                        self.state.last_captures[f"{umo}:web"] = {
+                            "page_id": page_id,
+                            "scaled": scaled.geometry,
+                        }
                     event.set_extra(_PAGE_CAPTURES_KEY, pages)
                 else:
                     key = (
@@ -949,12 +1128,12 @@ class CuObserveTool(FunctionTool):
                     "height": scaled.geometry.height,
                 }
                 if send_to_chat and context.context.send_to_user:
-                    if url is None or url not in pages.sent:
+                    if not screenshot or not screenshot.sent:
                         await event.send(
                             MessageChain().base64_image(scaled.base64_data)
                         )
-                        if url is not None:
-                            pages.sent.add(url)
+                        if screenshot:
+                            screenshot.sent = True
                     summary["sent_to_chat"] = True
 
             content: list[ContentBlock] = [
@@ -1002,13 +1181,14 @@ class CuClickTool(FunctionTool):
     name: str = "cu_click"
     description: str = (
         "Click an Accessibility element_token (preferred) or use (x, y) in the "
-        "coordinate_mode returned by cu_observe for this window or desktop."
+        "coordinate_mode returned by cu_observe. Use page_id with x and y for a background webpage."
     )
     execution_timeout: int | None = 180
     parameters: dict = field(
         default_factory=lambda: {
             "type": "object",
             "properties": {
+                "page_id": _WEB_PAGE,
                 "element_token": {
                     "type": "string",
                     "description": "Element handle <snapshot_id>:<row> from cu_observe.",
@@ -1055,6 +1235,7 @@ class CuClickTool(FunctionTool):
         modifiers: list[str] | None = None,
         delivery_mode: str = "background",
         scope: str = "window",
+        page_id: str | None = None,
     ) -> ToolExecResult:
         if not element_token and (x is None or y is None):
             return "error: Provide either `element_token` or both `x` and `y`."
@@ -1070,6 +1251,10 @@ class CuClickTool(FunctionTool):
             "delivery_mode": delivery_mode,
             "scope": scope,
         }
+        if page_id is not None:
+            return await _web_input(
+                self.state, context, self.name, page_id, args, app_name
+            )
         target_label, err = await _preflight_and_authorize(
             self.state,
             context,
@@ -1152,13 +1337,14 @@ class CuTypeTool(FunctionTool):
     name: str = "cu_type"
     description: str = (
         "Type text or press a key or shortcut. Never send browser shortcuts to the user's "
-        "working window during a background task."
+        "working window during a background task. For a managed page, use page_id with text and/or key=return."
     )
     execution_timeout: int | None = 180
     parameters: dict = field(
         default_factory=lambda: {
             "type": "object",
             "properties": {
+                "page_id": _WEB_PAGE,
                 "text": {"type": "string", "description": "Text to insert/type."},
                 "key": {
                     "type": "string",
@@ -1210,6 +1396,7 @@ class CuTypeTool(FunctionTool):
         y: float | None = None,
         delivery_mode: str = "background",
         scope: str = "window",
+        page_id: str | None = None,
     ) -> ToolExecResult:
         if text is None and key is None and not keys:
             return "error: Provide `text`, `key`, or `keys`."
@@ -1226,6 +1413,10 @@ class CuTypeTool(FunctionTool):
             "delivery_mode": delivery_mode,
             "scope": scope,
         }
+        if page_id is not None:
+            return await _web_input(
+                self.state, context, self.name, page_id, args, app_name, text
+            )
         target_label, err = await _preflight_and_authorize(
             self.state,
             context,
@@ -1331,12 +1522,13 @@ class CuTypeTool(FunctionTool):
 class CuScrollDragTool(FunctionTool):
     state: DesktopToolState = field(kw_only=True, repr=False)
     name: str = "cu_scroll_drag"
-    description: str = "Scroll a window/element or perform a mouse drag gesture."
+    description: str = "Scroll a background page by page_id, scroll a window/element, or drag on the desktop."
     execution_timeout: int | None = 180
     parameters: dict = field(
         default_factory=lambda: {
             "type": "object",
             "properties": {
+                "page_id": _WEB_PAGE,
                 "action": {
                     "type": "string",
                     "enum": ["scroll", "drag"],
@@ -1389,6 +1581,7 @@ class CuScrollDragTool(FunctionTool):
         to_y: float | None = None,
         delivery_mode: str = "background",
         scope: str = "window",
+        page_id: str | None = None,
     ) -> ToolExecResult:
         if action == "drag" and element_token:
             return (
@@ -1396,7 +1589,7 @@ class CuScrollDragTool(FunctionTool):
             )
         if action == "drag" and None in (from_x, from_y, to_x, to_y):
             return "error: `drag` requires `from_x`, `from_y`, `to_x`, and `to_y`."
-        args = {
+        args: dict[str, Any] = {
             "action": action,
             "pid": pid,
             "window_id": window_id,
@@ -1413,6 +1606,10 @@ class CuScrollDragTool(FunctionTool):
                 x=x,
                 y=y,
                 element_token=element_token,
+            )
+        if page_id is not None:
+            return await _web_input(
+                self.state, context, self.name, page_id, args, app_name
             )
         target_label, err = await _preflight_and_authorize(
             self.state,
@@ -1527,9 +1724,7 @@ class CuScrollDragTool(FunctionTool):
 class CuWindowActionTool(FunctionTool):
     state: DesktopToolState = field(kw_only=True, repr=False)
     name: str = "cu_window_action"
-    description: str = (
-        "Launch an application in the background or wait briefly for UI transitions."
-    )
+    description: str = "Launch an app, wait briefly, or open the dedicated Chrome login window only on explicit user request."
     execution_timeout: int | None = 180
     parameters: dict = field(
         default_factory=lambda: {
@@ -1537,8 +1732,12 @@ class CuWindowActionTool(FunctionTool):
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["launch_app", "wait"],
+                    "enum": ["launch_app", "wait", "browser_login"],
                     "default": "wait",
+                },
+                "url": {
+                    "type": "string",
+                    "description": "For browser_login only. HTTP(S) page where the user will sign in manually.",
                 },
                 "app_name": {
                     "type": "string",
@@ -1566,7 +1765,10 @@ class CuWindowActionTool(FunctionTool):
         app_name: str | None = None,
         bundle_id: str | None = None,
         wait_ms: int = 1000,
+        url: str = "",
     ) -> ToolExecResult:
+        if action not in {"wait", "launch_app", "browser_login"}:
+            return "error: Unknown window action."
         if action == "launch_app" and not app_name and not bundle_id:
             return "error: `launch_app` requires `app_name` or `bundle_id`."
         args = {
@@ -1575,6 +1777,16 @@ class CuWindowActionTool(FunctionTool):
             "bundle_id": bundle_id,
             "wait_ms": wait_ms if action == "wait" else None,
         }
+        if action == "browser_login":
+            page = urlsplit(url)
+            if (
+                page.scheme not in {"http", "https"}
+                or not page.hostname
+                or page.username is not None
+            ):
+                return "error: Provide an HTTP or HTTPS login URL without credentials."
+            app_name, bundle_id = "Google Chrome", None
+            args = {"action": action, "web_host": page.netloc}
         target_label, err = await _preflight_and_authorize(
             self.state,
             context,
@@ -1582,6 +1794,7 @@ class CuWindowActionTool(FunctionTool):
             args_summary=args,
             app_name=app_name,
             bundle_id=bundle_id,
+            scope=action,
             skip_app_gate=(action == "wait"),
         )
         if err:
@@ -1596,10 +1809,17 @@ class CuWindowActionTool(FunctionTool):
                 await asyncio.sleep(bounded / 1000.0)
                 return _to_json({"ok": True, "waited_ms": bounded})
 
-            resp = await self.state.driver.launch_app(
-                session=_driver_session(umo), name=app_name, bundle_id=bundle_id
-            )
-            structured = resp.get("structured") or {}
+            if action == "browser_login":
+                await self.state.browser_for(context.context.event).login(url)
+                result: Any = {
+                    "status": "awaiting_manual_login",
+                    "instructions": "Ask the user to sign in, quit only the dedicated Chrome instance, and tell you when done. Do not inspect or type credentials.",
+                }
+            else:
+                resp = await self.state.driver.launch_app(
+                    session=_driver_session(umo), name=app_name, bundle_id=bundle_id
+                )
+                result = resp.get("structured") or resp.get("text")
             self.state.audit.record(
                 phase="submit",
                 umo=umo,
@@ -1610,7 +1830,7 @@ class CuWindowActionTool(FunctionTool):
                 duration_ms=int((time.monotonic() - started) * 1000),
                 ok=True,
             )
-            return _to_json({"ok": True, "result": structured or resp.get("text")})
+            return _to_json({"ok": True, "result": result})
         except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
             err_msg = await _format_and_emit_driver_error(
                 self.state, context.context.event, exc

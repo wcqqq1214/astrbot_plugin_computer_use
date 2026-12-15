@@ -79,6 +79,8 @@ class ApprovalManager:
             "status": "pending",
             "full_access": full_access,
             "once_only": once_only,
+            "browser_profile": args_summary.get("browser_profile"),
+            "browser_login": args_summary.get("action") == "browser_login",
             "app_name": app_name,
             "tool_name": tool_name,
             "args_summary": json.dumps(args_summary, ensure_ascii=False),

@@ -4,9 +4,10 @@
 
 ### 新增
 
-- 支持通过 [`astrbot_plugin_openai_oauth`](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth) 接入的 GPT 等多模态模型，每轮自动识别模型 ID 并应用对应截图尺寸上限（GPT 2048px / 其余 2560px）与坐标模式（Gemini 使用 0–1000 归一化坐标，DeepSeek/GPT/Claude 使用截图像素坐标）。
+- 支持 GPT、DeepSeek 等多模态模型，每轮自动识别模型 ID 并应用对应截图尺寸上限（GPT 2048px / 其余 2560px）与坐标模式（Gemini 使用 0–1000 归一化坐标，DeepSeek/GPT/Claude 使用截图像素坐标）。
 - 新增 WebChat 配置引导错误卡片（`error_card`）与 **Plugin Views → control** 顶部环境诊断卡片，缺少管理员权限、`enabled` 开关、`cua-driver` 或 macOS 权限时直接展示修复步骤；支持「紧急停止」后在控制面板一键恢复桌面控制。
-- macOS 支持通过 `cu_observe(url=...)` 在独立无头 Chrome 中后台截取公开网页，不切换日常浏览器标签页，截完自动清理临时用户目录。
+- macOS 后台网页按 WebChat 管理员保留独立 Chrome 登录状态。支持在同一隐藏页面连续点击、输入、滚动和截图。
+- 新增两种单次授权操作，可打开专用窗口手动登录，或在日常 Chrome 中临时打开隐藏页面截图。
 
 ### 优化与修复
 
@@ -16,9 +17,10 @@
 
 ### Added
 
-- Support GPT multimodal models via [`astrbot_plugin_openai_oauth`](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth) alongside DeepSeek and other vision models, detecting model IDs per turn to apply screenshot limits (`2048px` for GPT, `2560px` otherwise) and coordinate grids (`0–1000` for Gemini, delivered image pixels for DeepSeek/GPT/Claude).
+- Support GPT, DeepSeek and other vision models, detecting model IDs per turn to apply screenshot limits (`2048px` for GPT, `2560px` otherwise) and coordinate grids (`0–1000` for Gemini, delivered image pixels for DeepSeek/GPT/Claude).
 - Add the WebChat `error_card` setup guide and **Plugin Views → control** diagnostic card for missing admin access, disabled plugin state, missing `cua-driver`, or missing macOS permissions, plus **Resume desktop control** after an emergency stop.
-- Support background public webpage captures on macOS via headless Chrome (`cu_observe(url=...)`) with a temporary profile and 5-second virtual script time, leaving active browser tabs untouched.
+- Persist a separate Chrome profile per WebChat administrator on macOS and support clicks, typing, scrolling and screenshots on the same hidden page.
+- Request one-time approval to open a dedicated manual sign-in window or use a personal Chrome session for a single hidden capture.
 
 ### Changed & Fixed
 

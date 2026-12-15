@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Protocol
 
 
@@ -48,10 +47,6 @@ class DesktopDriver(Protocol):
         on_screen_only: bool = True,
     ) -> dict[str, Any]:
         """List desktop windows."""
-        ...
-
-    async def capture_webpage(self, *, url: str, temp_dir: Path) -> bytes:
-        """Capture an HTTP(S) page without using any existing browser window."""
         ...
 
     async def observe(

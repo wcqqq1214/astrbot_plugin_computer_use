@@ -28,12 +28,12 @@
 
 ---
 
-This plugin bridges [`cua-driver`](https://github.com/trycua/cua) into a local AstrBot instance over MCP (`stdio`), complementing AstrBot's built-in `local` runtime (shell, Python, and file tools). **No slash commands are required**: once enabled, WebChat administrators can inspect screens, capture public webpages in headless Chrome, and drive desktop apps in plain language, switching anytime between **Approval Mode** and **Full Access**. Requires **AstrBot 4.30.0+**.
+This plugin bridges [`cua-driver`](https://github.com/trycua/cua) into a local AstrBot instance over MCP (`stdio`), complementing AstrBot's built-in `local` runtime (shell, Python, and file tools). **No slash commands are required**: once enabled, WebChat administrators can inspect screens, browse webpages in headless Chrome, and drive desktop apps in plain language, switching anytime between **Approval Mode** and **Full Access**. Requires **AstrBot 4.30.0+**.
 
 ## Tested platforms and models
 
 * **Platforms**: Tested on **macOS (Apple Silicon)** only so far. `cua-driver` also supports Windows and Linux, though this plugin has not yet been tested on those platforms; feedback and PRs are welcome.
-* **Models**: Tested with **DeepSeek** (e.g. `deepseek-flash`) and **GPT** multimodal models connected via [`astrbot_plugin_openai_oauth`](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth). Auto-detection rules for Claude, Gemini, and other vision + tool-calling models are built in, but have not all been verified end-to-end on real hardware.
+* **Models**: Tested with **DeepSeek** (e.g. `deepseek-flash`) and **GPT** multimodal models. Auto-detection rules for Claude, Gemini, and other vision + tool-calling models are built in, but have not all been verified end-to-end on real hardware.
 
 ## Quick start
 
@@ -48,13 +48,13 @@ This plugin bridges [`cua-driver`](https://github.com/trycua/cua) into a local A
   irm https://cua.ai/driver/install.ps1 | iex
   ```
 
-On macOS, run `cua-driver permissions grant` and enable **Accessibility** and **Screen Recording** for `Cua Driver` in **System Settings → Privacy & Security**. Capturing public pages by URL on macOS also requires Google Chrome installed in `/Applications`.
+On macOS, run `cua-driver permissions grant` and enable **Accessibility** and **Screen Recording** for `Cua Driver` in **System Settings → Privacy & Security**. Background browsing on macOS also requires Google Chrome installed in `/Applications`.
 
 ### 2. Configure AstrBot and the plugin
 
 1. **Add your WebChat username as an administrator**: AstrBot treats sessions as `member` unless the sender ID is in `admins_id`. Open WebUI → **Config → Access Control → Administrators (`admins_id`)**, add your WebChat login username (default: `astrbot`), and save.
 2. **Turn on the plugin master switch**: Open **Plugins → Local Desktop Computer Use (`astrbot_plugin_computer_use`) → Config**, enable `enabled` (off by default), and save.
-3. **Select a vision + tool-calling model**: Pick a multimodal tool-calling model in WebChat (for example DeepSeek or GPT models via [`astrbot_plugin_openai_oauth`](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth)). If `modalities` is defined on the provider, include `image` and `tool_use`.
+3. **Select a vision + tool-calling model**: Pick a multimodal tool-calling model in WebChat (for example DeepSeek or GPT). If `modalities` is defined on the provider, include `image` and `tool_use`.
 4. **Verify setup and start chatting**: Open **Plugin Views → control** — the setup card at the top checks admin status, `enabled`, `cua-driver`, and OS permissions automatically. Once ready, send desktop tasks directly in WebChat (optionally set `computer_use_runtime` to `local` in AstrBot if you also want local shell and file tools).
 
 ## Permission modes and safety
@@ -83,6 +83,18 @@ Switch anytime via **3 synchronized paths**:
 * **Check status and detected model**: *"Check driver permissions and active model settings."* (`cu_control(action="status")`)
 * **Revoke trust or stop**: *"Revoke session trust for Notes."* / *"Stop local desktop control."*
 
+## Background browsing and sign-in
+
+Each WebChat administrator gets a separate headless Chrome profile under `browsers/` in the plugin data directory. The same administrator can reuse persistent website logins across chats and plugin restarts. Sign in to this profile once and again when the site expires the session.
+
+| Goal | Example request | Behavior |
+| --- | --- | --- |
+| Browse in the background | “Open Bilibili, search for West Lake, and send me the results screenshot.” | The plugin works in a hidden page and leaves your open Chrome tabs alone. |
+| Sign in to the dedicated profile | “Open the dedicated Chrome window so I can sign in to Bilibili.” | Approve once, sign in yourself, quit only the dedicated Chrome instance, then continue in chat. Keep passwords and codes out of chat. |
+| Use a personal Chrome login for one capture | “Use my personal Chrome login to capture the Bilibili homepage in the background.” | Approve once to create a new hidden page in your Chrome. It closes immediately after capture and accepts no follow-up input. |
+
+Personal Chrome access requires you to [allow debugging connections](https://developer.chrome.com/blog/chrome-devtools-mcp-debug-your-browser-session) in `chrome://inspect/#remote-debugging` and respond to Chrome's consent prompt. The plugin never enables debugging, copies cookies, or switches to the active tab when a connection fails. Visiting a site may update its session in that browser. Both sign-in actions require one-time consent even with Full Access.
+
 ## Plugin settings
 
 | Setting | Default | Description |
@@ -100,8 +112,8 @@ Tool notices and fallback messages follow the AstrBot session locale. Switching 
 
 * **Per-turn model and coordinate detection**: At the start of each turn, the plugin checks the request model ID, WebChat model selection, and session provider default in order, so switching models takes effect on the next turn (AstrBot handles model selection, retries, and fallback). All seven tools (`cu_control`, `cu_list_windows`, `cu_observe`, `cu_click`, `cu_type`, `cu_scroll_drag`, `cu_window_action`) prefer Accessibility `element_token` actions with background delivery and fall back to pixel coordinates from the latest screenshot (no manual Retina scaling needed).
   * **Image caps & coordinates**: Longest screenshot edge is capped at `2560px` (`2048px` for GPT). Gemini uses a `0–1000` normalized grid; DeepSeek, GPT, Claude, and others use delivered screenshot pixels.
-* **Tab-safe public webpage capture**: For public HTTP(S) pages, `cu_observe(url=...)` launches headless Chrome with a temporary profile, waits five seconds of virtual time for scripts, captures the page, and cleans up — keeping your open tabs untouched and isolated from browser logins (for authenticated pages, ask to observe an already open window).
-* **On-demand screenshot delivery**: Routine observations return images to the model only. When you ask to see a screenshot, the assistant passes `send_to_chat=true` to deliver the exact image once directly to WebChat (matching by URL if multiple pages were inspected in the same message).
+* **Keep working on the same page** with the `page_id` returned by `cu_observe(url=...)`. Use it with `cu_click`, `cu_type`, `cu_scroll_drag`, or `cu_observe` in the same chat. Each chat retains its latest managed page. The browser closes after five minutes of inactivity or an emergency stop. Reopen the URL to continue.
+* **On-demand screenshot delivery**: Routine observations return images to the model only. When you ask to see a screenshot, the assistant passes `send_to_chat=true` to deliver the exact image once directly to WebChat for the same profile and page. Input invalidates the old image.
 
 ## FAQ
 

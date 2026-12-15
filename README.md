@@ -33,7 +33,7 @@
 ## 已测试平台与模型
 
 * **已测试平台**：目前仅在 **macOS（Apple Silicon）** 完成实机测试。底层 `cua-driver` 也支持 Windows 与 Linux，但本插件在这两个平台尚未实机验证，欢迎反馈或提交 PR。
-* **已测试模型**：已实机验证 **DeepSeek**（如 `deepseek-flash`）及通过 [`astrbot_plugin_openai_oauth`](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth)（OpenAI 订阅登录插件）接入的 **GPT** 系列多模态模型；Claude、Gemini 等支持看图与工具调用的模型已内置自动识别规则，暂未逐一实机验证。
+* **已测试模型**：已实机验证 **DeepSeek**（如 `deepseek-flash`）及 **GPT** 系列多模态模型；Claude、Gemini 等支持看图与工具调用的模型已内置自动识别规则，暂未逐一实机验证。
 
 ## 快速开始
 
@@ -48,13 +48,13 @@
   irm https://cua.ai/driver/install.ps1 | iex
   ```
 
-macOS 安装后请执行 `cua-driver permissions grant`，在 **系统设置 → 隐私与安全性** 为 `Cua Driver` 开启 **辅助功能（Accessibility）** 和 **屏幕录制（Screen Recording）** 权限。如需按网址后台截取公开网页，还需在 `/Applications` 安装 Google Chrome。
+macOS 安装后请执行 `cua-driver permissions grant`，在 **系统设置 → 隐私与安全性** 为 `Cua Driver` 开启 **辅助功能（Accessibility）** 和 **屏幕录制（Screen Recording）** 权限。如需后台操作网页，还需在 `/Applications` 安装 Google Chrome。
 
 ### 2. 配置 AstrBot 与插件
 
 1. **将 WebChat 登录用户名加入管理员**：AstrBot 默认将非管理员会话识别为 `member`。打开 WebUI **配置 → 访问控制 → 管理员 ID（`admins_id`）**，填入你的 WebChat 登录用户名（默认 `astrbot`）并保存。
 2. **开启插件总开关**：打开 **插件 → 本地桌面控制（`astrbot_plugin_computer_use`）→ 配置**，开启 `enabled`（默认关闭）并保存。
-3. **选择多模态工具模型**：在 WebChat 中选用支持看图和工具调用的模型（推荐使用 DeepSeek 或通过 [`astrbot_plugin_openai_oauth`](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth) 接入的 GPT 模型）；若提供商配置了 `modalities`，需包含 `image` 和 `tool_use`。
+3. **选择多模态工具模型**：在 WebChat 中选用支持看图和工具调用的模型（如 DeepSeek 或 GPT）；若提供商配置了 `modalities`，需包含 `image` 和 `tool_use`。
 4. **检查就绪状态并开始使用**：打开 **Plugin Views → control**，顶部诊断卡会自动核对管理员身份、`enabled` 开关、`cua-driver` 与系统权限；全部就绪后即可在 WebChat 直接用自然语言下达任务（可选：在 AstrBot 中将 `computer_use_runtime` 设为 `local` 以配合本机终端与文件工具）。
 
 ## 权限模式与安全控制
@@ -83,6 +83,18 @@ macOS 安装后请执行 `cua-driver permissions grant`，在 **系统设置 →
 * **检查状态与模型识别**：「检查桌面控制驱动、权限和当前识别的模型配置。」（`cu_control(action="status")`）
 * **收回信任或紧急停止**：「取消本会话对 Notes 的信任。」 / 「停止本地桌面控制。」
 
+## 后台浏览与登录
+
+默认使用独立的无头 Chrome。每个 WebChat 管理员有一份专用浏览器数据，保存在插件数据目录的 `browsers/` 下。同一管理员换对话、重载插件后仍可复用网站保留的登录状态。首次使用专用浏览器需要自行登录，网站会话过期后需重新登录。
+
+| 需求 | 在 WebChat 中这样说 | 会发生什么 |
+| --- | --- | --- |
+| 日常后台操作 | 「打开 B 站，搜索杭州西湖，把搜索结果截图发给我。」 | 在隐藏页面里操作，保留你正在使用的 Chrome 窗口和标签。 |
+| 给专用浏览器登录 | 「打开专用 Chrome 窗口，我要手动登录哔哩哔哩。」 | 单次确认后弹出专用窗口。亲自登录后，退出这一个专用 Chrome 实例，再发下一条消息。请勿在聊天中发送密码或验证码。 |
+| 临时使用日常 Chrome 的登录态 | 「用我日常 Chrome 的登录状态，后台截一张 B 站首页。」 | 单次确认后，在日常 Chrome 新建隐藏页面，截图后立即关闭该页。不能继续点击或输入。 |
+
+临时使用日常 Chrome 需要你先在 `chrome://inspect/#remote-debugging` [允许调试连接](https://developer.chrome.com/blog/chrome-devtools-mcp-debug-your-browser-session)，并处理 Chrome 的授权提示。插件不会自动开启调试、复制 Cookie 或在连接失败时改用当前标签。访问网站仍可能更新对应浏览器里的登录状态。两类登录操作在 Full Access 下也要逐次确认。
+
 ## 插件设置
 
 | 配置项 | 默认值 | 说明 |
@@ -100,8 +112,8 @@ macOS 安装后请执行 `cua-driver permissions grant`，在 **系统设置 →
 
 * **自动识别模型与坐标**：每轮依次读取请求中的模型 ID、WebChat 当前选中模型与会话提供商默认模型，切换模型下一轮自动生效（模型选择、重试与回退由 AstrBot 负责）。7 个工具（`cu_control`、`cu_list_windows`、`cu_observe`、`cu_click`、`cu_type`、`cu_scroll_drag`、`cu_window_action`）优先使用无障碍 `element_token` 与后台投递；无元素标识时回退最近一次截图坐标，无需手动换算 Retina 缩放。
   * **尺寸与坐标规则**：截图长边默认上限 `2560px`（GPT 为 `2048px`）；Gemini 使用 `0–1000` 归一化坐标，DeepSeek、GPT、Claude 及其他模型使用截图像素坐标。
-* **无标签页干扰的公开网页截图**：对公开 HTTP(S) 页面，插件通过 `cu_observe(url=...)` 在独立无头 Chrome 中加载网页，预留 5 秒虚拟脚本时间后截图并清理临时目录，不切换日常标签页也不带入浏览器登录态（需要登录或长时间加载的页面可让助手截取已打开的窗口）。
-* **按需发送截图到对话**：常规观察仅把图片返回给模型；仅当你明确要求收图时，助手才会设置 `send_to_chat=true` 直接向 WebChat 发送原图。同条消息内即使查看过其他页面，也会复用对应 URL 最近一次模型看过的图且只发一次。
+* **连续操作网页**使用 `cu_observe(url=...)` 返回的 `page_id`。在同一对话中可继续用 `cu_click`、`cu_type`、`cu_scroll_drag` 或 `cu_observe` 操作该页面。每个对话保留最近一个专用页面。浏览器空闲 5 分钟或紧急停止后会关闭，重新打开网址即可。
+* **按需发送截图到对话**：常规观察仅把图片返回给模型；仅当你明确要求收图时，助手才会设置 `send_to_chat=true` 直接向 WebChat 发送原图。同一轮按浏览器和页面复用刚看过的截图，点击、输入或滚动后重新截图。
 
 ## 常见问题
 

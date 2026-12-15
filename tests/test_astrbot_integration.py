@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -35,7 +36,44 @@ from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.provider.func_tool_manager import FunctionToolManager
 from astrbot_plugin_computer_use.main import ComputerUsePlugin
+from astrbot_plugin_computer_use.src.driver import browser
 from astrbot_plugin_computer_use.src.tools import COMPUTER_USE_TOOL_NAMES
+
+
+@asynccontextmanager
+async def _browser_site():
+    """Provide an isolated sign-in, delayed content, and a new-tab search form."""
+    visits = []
+
+    async def serve(reader, writer):
+        request = await reader.read(4096)
+        if not request:
+            writer.close()
+            return
+        path = request.split()[1]
+        headers = b""
+        if path == b"/login":
+            headers = b"Set-Cookie: session=member; HttpOnly; Max-Age=3600\r\n"
+            body = b"Signed in"
+        elif path == b"/account":
+            visits.append(b"session=member" in request)
+            body = b"<script>setTimeout(() => document.body.style.background = 'lime', 1600)</script>"
+        elif path == b"/form":
+            body = b"<form action=/search target=_blank><input name=q style='width:100%;height:100px'></form>"
+        elif path == b"/search?q=Tokyo":
+            body = b"<section style='height:100vh'></section><main style='height:100vh;background:lime'>"
+        else:
+            body = b""
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n"
+            + headers
+            + b"\r\n<body style='margin:0;background:red'>"
+            + body
+        )
+        writer.close()
+
+    async with await asyncio.start_server(serve, "127.0.0.1", 0) as server:
+        yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", visits
 
 
 class _StubDriver:
@@ -84,11 +122,13 @@ class _StubDriver:
             },
         }
 
-    async def capture_webpage(self, *, url, temp_dir) -> bytes:
+    async def capture(self, *, session, url, profile):
         self.page_urls.append(url)
         buf = io.BytesIO()
         Image.new("RGB", (80, 60), color=(len(self.page_urls), 0, 0)).save(buf, "PNG")
-        return buf.getvalue()
+        return buf.getvalue(), str(
+            len(self.page_urls)
+        ) if profile == "managed" else None
 
     async def observe(self, **kwargs) -> dict:
         self.snapshot_id += 1
@@ -534,6 +574,7 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
         )
         cfg.update(enabled=True, permission_mode="full_access")
         self.plugin = ComputerUsePlugin(self.ctx, cfg)
+        self.plugin.tool_state.browser_root = root / "profiles"
         self.addAsyncCleanup(self.plugin.terminate)
         self.tools = {tool.name: tool for tool in self.plugin._tools}
         self.event = _DummyEvent()
@@ -592,6 +633,7 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         driver = _StubDriver()
         self.plugin.tool_state.driver = driver
+        self.plugin.tool_state.browsers["astrbot"] = driver
         observe = self.tools["cu_observe"]
         preview = await observe.call(self.run_ctx, pid=123, window_id=456)
         self.assertEqual(preview.content[1].type, "image")
@@ -618,7 +660,7 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_delivered_page_is_reused_only_until_the_next_message(self) -> None:
         driver = _StubDriver()
-        self.plugin.tool_state.driver = driver
+        self.plugin.tool_state.browsers["astrbot"] = driver
         observe = self.tools["cu_observe"]
         url = "https://example.org/"
         await observe.call(self.run_ctx, url=url, send_to_chat=True)
@@ -639,25 +681,92 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(
         Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"
     )
-    async def test_webpage_capture_includes_delayed_content(self) -> None:
-        async def page(reader, writer):
-            if await reader.read(4096):
-                writer.write(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
-                    b"<body style='background:red'><script>"
-                    b"setTimeout(() => document.body.style.background = 'lime', 1600)"
-                    b"</script></body>"
+    async def test_managed_browser_preserves_login_and_waits_for_content(self) -> None:
+        async with _browser_site() as (origin, visits):
+            observe = self.tools["cu_observe"]
+            await observe.call(self.run_ctx, url=origin + "/login")
+            await self.plugin.tool_state.stop()
+            self.plugin.driver.stopped = False
+            new_chat = ContextWrapper(
+                context=AstrAgentContext(
+                    context=self.ctx, event=_DummyEvent(session_id="new")
                 )
-            writer.close()
-
-        async with await asyncio.start_server(page, "127.0.0.1", 0) as server:
-            port = server.sockets[0].getsockname()[1]
-            result = await self.tools["cu_observe"].call(
-                self.run_ctx, url=f"http://127.0.0.1:{port}/"
             )
+            result = await observe.call(new_chat, url=origin + "/account")
+            self.assertEqual(visits, [True])
         with Image.open(io.BytesIO(base64.b64decode(result.content[1].data))) as img:
             red, green, _ = img.convert("RGB").getpixel((50, 50))
             self.assertGreater(green, red)
+
+    @unittest.skipUnless(
+        Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"
+    )
+    async def test_managed_page_input_updates_the_screenshot_only_in_its_chat(
+        self,
+    ) -> None:
+        async with _browser_site() as (origin, _):
+            observe = self.tools["cu_observe"]
+            preview = await observe.call(self.run_ctx, url=origin + "/form")
+            page_id = json.loads(preview.content[0].text)["page_id"]
+            other = ContextWrapper(
+                context=AstrAgentContext(
+                    context=self.ctx, event=_DummyEvent(session_id="other")
+                )
+            )
+            denied = await observe.call(other, page_id=page_id)
+            self.assertTrue(denied.startswith("error:"))
+            await self.tools["cu_click"].call(self.run_ctx, page_id=page_id, x=50, y=40)
+            await self.tools["cu_type"].call(
+                self.run_ctx, page_id=page_id, text="Tokyo", key="return"
+            )
+            await observe.call(self.run_ctx, page_id=page_id)
+            await self.tools["cu_scroll_drag"].call(
+                self.run_ctx, page_id=page_id, by="page", amount=1
+            )
+            await observe.call(self.run_ctx, page_id=page_id, send_to_chat=True)
+            (image,) = self.event.sent[0].chain
+            data = base64.b64decode(await image.convert_to_base64())
+            with Image.open(io.BytesIO(data)) as img:
+                red, green, _ = img.convert("RGB").getpixel((50, 50))
+                self.assertGreater(green, red)
+
+    @unittest.skipUnless(
+        Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"
+    )
+    async def test_user_capture_reuses_only_the_approved_browser_without_taking_over(
+        self,
+    ) -> None:
+        approvals = []
+
+        async def approve(event, module_name, view):
+            approvals.append(view.data["browser_profile"])
+            self.plugin.approval.resolve(
+                approval_id=view.data["approval_id"], action_id="approve_once"
+            )
+
+        self.plugin.approval._emit_view_fn = approve
+        personal = browser.WebBrowser(self.ctx._tmp_dir / "personal")
+        self.addAsyncCleanup(personal.stop)
+        with patch.object(
+            browser, "_USER_PORT", personal.profile / "DevToolsActivePort"
+        ):
+            async with _browser_site() as (origin, visits):
+                _, previous = await personal.capture(
+                    session="owner", url=origin + "/login", profile="managed"
+                )
+                observe = self.tools["cu_observe"]
+                url = origin + "/account"
+                await observe.call(self.run_ctx, url=url)
+                result = await observe.call(
+                    self.run_ctx, url=url, browser_profile="user"
+                )
+                self.assertNotIn("page_id", json.loads(result.content[0].text))
+                await observe.call(
+                    self.run_ctx, url=url, browser_profile="user", send_to_chat=True
+                )
+                self.assertEqual(approvals, ["user"])
+                self.assertEqual(visits, [False, True])
+                await personal.observe("owner", previous)
 
     async def test_visible_input_requires_one_time_consent_even_in_full_access(
         self,
@@ -689,7 +798,18 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(denied.startswith("error:"))
         await self.tools["cu_scroll_drag"].call(self.run_ctx, scope="desktop", x=1, y=2)
-        self.assertEqual(prompts, ["Notes", "Google Chrome", "Desktop"])
+        denied = await self.tools["cu_observe"].call(
+            self.run_ctx, url="https://example.org/", browser_profile="user"
+        )
+        self.assertTrue(denied.startswith("error:"))
+        denied = await self.tools["cu_window_action"].call(
+            self.run_ctx, action="browser_login", url="https://example.org/login"
+        )
+        self.assertTrue(denied.startswith("error:"))
+        self.assertEqual(
+            prompts,
+            ["Notes", "Google Chrome", "Desktop", "Google Chrome", "Google Chrome"],
+        )
         self.assertEqual([c["delivery_mode"] for c in driver.clicks], ["foreground"])
 
     async def test_interleaved_observations_keep_each_chats_diff_and_click_target(

@@ -30,8 +30,8 @@
     "mode_sub": "Approval Mode asks per app. Full Access skips app approvals.",
     "mode_approval": "Approval Mode",
     "mode_full": "Full Access",
-    "banner_approval": "Untrusted apps require approval. Foreground input, desktop input and input to existing browser windows require confirmation each time.",
-    "banner_full": "Full Access skips app approvals. Foreground input, desktop input and input to existing browser windows still require confirmation each time. Blocked apps remain blocked.",
+    "banner_approval": "Untrusted apps require approval. Confirm each foreground or desktop input, input to an existing browser window, use of personal Chrome, and sign-in window request.",
+    "banner_full": "Full Access skips app approvals. Confirm each foreground or desktop input, input to an existing browser window, use of personal Chrome, and sign-in window request. Blocked apps remain blocked.",
     "driver_heading": "Driver & Policy Status",
     "audit_heading": "Recent Audit Trail",
     "audit_empty": "No audit records yet.",
@@ -54,7 +54,7 @@
     "tool_label": "Action",
     "args_label": "Parameters",
     "full_title": "Enable Full Access for all sessions?",
-    "full_scope": "All sessions skip app approvals, even after restart. Foreground input, desktop input and input to existing browser windows still require confirmation each time.",
+    "full_scope": "All sessions skip app approvals, even after restart. Confirm each foreground or desktop input, input to an existing browser window, use of personal Chrome, and sign-in window request.",
     "confirm_full": "Save and enable Full Access",
     "status_confirmed_full": "Confirmed",
     "approve_once": "Allow once",
@@ -67,6 +67,8 @@
     "status_timeout": "Approval timed out",
     "status_cancelled": "Cancelled",
     "timeout_hint": "Automatically denied if not confirmed in time",
+    "user_browser": "Capture this site in a hidden page using your personal Chrome login?",
+    "browser_login": "Open a separate Chrome window for you to sign in?",
     "visible_input": "Allow this action to change the active window or focus?"
   },
   "config": {
@@ -80,7 +82,7 @@
         "Approval Mode",
         "Full Access"
       ],
-      "hint": "Full Access skips app approvals. Foreground input, desktop input and input to existing browser windows still require confirmation each time."
+      "hint": "Full Access skips app approvals. Confirm each foreground or desktop input, input to an existing browser window, use of personal Chrome, and sign-in window request."
     },
     "approval_timeout_seconds": {
       "description": "Approval timeout (seconds)",

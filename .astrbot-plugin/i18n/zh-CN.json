@@ -30,8 +30,8 @@
     "mode_sub": "审批模式按应用确认。Full Access 跳过应用审批。",
     "mode_approval": "审批模式",
     "mode_full": "Full Access",
-    "banner_approval": "未信任的应用需要审批。前台输入、整屏输入和操作已有浏览器窗口仍需逐次确认。",
-    "banner_full": "Full Access 已开启。前台输入、整屏输入和操作已有浏览器窗口仍需逐次确认。应用黑名单始终生效。",
+    "banner_approval": "未信任的应用需要审批。前台或整屏输入、操作已有浏览器窗口、借用日常 Chrome 登录态和打开登录窗口都需逐次确认。",
+    "banner_full": "Full Access 已开启。前台或整屏输入、操作已有浏览器窗口、借用日常 Chrome 登录态和打开登录窗口都需逐次确认。应用黑名单始终生效。",
     "driver_heading": "驱动与策略状态",
     "audit_heading": "最近审计记录",
     "audit_empty": "暂无审计记录。",
@@ -54,7 +54,7 @@
     "tool_label": "执行动作",
     "args_label": "参数摘要",
     "full_title": "为所有会话开启 Full Access？",
-    "full_scope": "所有会话将跳过应用审批，重启后依然生效。前台输入、整屏输入和操作已有浏览器窗口仍需逐次确认。",
+    "full_scope": "所有会话将跳过应用审批，重启后依然生效。前台或整屏输入、操作已有浏览器窗口、借用日常 Chrome 登录态和打开登录窗口都需逐次确认。",
     "confirm_full": "保存并开启 Full Access",
     "status_confirmed_full": "已确认",
     "approve_once": "仅本次允许",
@@ -67,6 +67,8 @@
     "status_timeout": "审批已超时",
     "status_cancelled": "已取消",
     "timeout_hint": "超时未确认将自动拒绝",
+    "user_browser": "允许在隐藏页面中使用日常 Chrome 的登录状态访问此网站并截图？",
+    "browser_login": "打开单独的 Chrome 窗口供你手动登录？",
     "visible_input": "允许这次操作改变当前窗口或焦点？"
   },
   "config": {
@@ -80,7 +82,7 @@
         "审批模式",
         "跳过应用审批（Full Access）"
       ],
-      "hint": "Full Access 跳过应用审批。前台输入、整屏输入和操作已有浏览器窗口仍需逐次确认。"
+      "hint": "Full Access 跳过应用审批。前台或整屏输入、操作已有浏览器窗口、借用日常 Chrome 登录态和打开登录窗口都需逐次确认。"
     },
     "approval_timeout_seconds": {
       "description": "审批超时（秒）",

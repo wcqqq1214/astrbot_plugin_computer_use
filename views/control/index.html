@@ -252,8 +252,8 @@
     btnFull.className = isFull ? "active warn" : "";
     modeBanner.className = isFull ? "banner warn" : "banner";
     modeBanner.textContent = isFull
-      ? bridge.t("control.banner_full", "Full Access skips app approvals. Foreground input, desktop input and input to existing browser windows still require confirmation each time. Blocked apps remain blocked.")
-      : bridge.t("control.banner_approval", "Untrusted apps require approval. Foreground input, desktop input and input to existing browser windows require confirmation each time.");
+      ? bridge.t("control.banner_full", "Full Access skips app approvals. Confirm each foreground or desktop input, input to an existing browser window, use of personal Chrome, and sign-in window request. Blocked apps remain blocked.")
+      : bridge.t("control.banner_approval", "Untrusted apps require approval. Confirm each foreground or desktop input, input to an existing browser window, use of personal Chrome, and sign-in window request.");
 
     const adminRoleLabel = `${setup.username || "-"} (${setup.is_admin ? "admin" : "member"})`;
     const stats = [

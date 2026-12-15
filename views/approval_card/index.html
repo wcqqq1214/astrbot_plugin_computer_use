@@ -176,11 +176,17 @@
   function render(view) {
     const data = view?.data || {};
     fullAccess = data.full_access;
-    titleEl.textContent = fullAccess
-      ? bridge.t("approval.full_title", "Enable Full Access for all sessions?")
-      : data.once_only
+    if (fullAccess) {
+      titleEl.textContent = bridge.t("approval.full_title", "Enable Full Access for all sessions?");
+    } else if (data.browser_profile === "user") {
+      titleEl.textContent = bridge.t("approval.user_browser", "Capture this site in a hidden page using your personal Chrome login?");
+    } else if (data.browser_login) {
+      titleEl.textContent = bridge.t("approval.browser_login", "Open a separate Chrome window for you to sign in?");
+    } else {
+      titleEl.textContent = data.once_only
         ? bridge.t("approval.visible_input", "Allow this action to change the active window or focus?")
         : bridge.t("approval.title", "Desktop Action Approval");
+    }
     appLabelEl.textContent = bridge.t("approval.app_label", "Target App");
     toolLabelEl.textContent = bridge.t("approval.tool_label", "Action");
     argsLabelEl.textContent = bridge.t("approval.args_label", "Parameters");
@@ -194,7 +200,7 @@
     appValueEl.textContent = data.app_name || "-";
     toolValueEl.textContent = data.tool_name || "-";
     argsValueEl.textContent = fullAccess
-      ? bridge.t("approval.full_scope", "All sessions skip app approvals, even after restart. Foreground input, desktop input and input to existing browser windows still require confirmation each time.")
+      ? bridge.t("approval.full_scope", "All sessions skip app approvals, even after restart. Confirm each foreground or desktop input, input to an existing browser window, use of personal Chrome, and sign-in window request.")
       : data.args_summary || "{}";
 
     clearTimeout(expiryTimer);

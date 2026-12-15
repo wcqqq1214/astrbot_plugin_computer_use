@@ -64,6 +64,7 @@ class ComputerUsePlugin(Star):
             approval=self.approval,
             audit=self.audit,
             driver=self.driver,
+            browser_root=data_dir / "browsers",
             module_name=self.__class__.__module__,
             config_getter=lambda: dict(self.config),
             context_getter=lambda: self.context,
