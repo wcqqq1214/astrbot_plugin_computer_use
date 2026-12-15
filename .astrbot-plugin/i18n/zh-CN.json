@@ -1,0 +1,78 @@
+{
+  "metadata": {
+    "display_name": "本地桌面控制",
+    "short_desc": "通过 cua-driver 在 WebChat 中安全操控本机桌面。",
+    "desc": "面向本地 AstrBot WebChat 的桌面 Computer Use 插件，桥接 cua-driver，内置按应用放权审批卡、会话租约与 DeepSeek V4 适配。"
+  },
+  "approval": {
+    "title": "桌面操作授权确认",
+    "app_label": "目标应用",
+    "tool_label": "执行动作",
+    "args_label": "参数摘要",
+    "approve_once": "仅本次允许",
+    "approve_app": "本会话信任该应用",
+    "deny": "拒绝",
+    "status_pending": "等待确认",
+    "status_approved_once": "已允许本次执行",
+    "status_approved_app": "已在本会话信任该应用",
+    "status_denied": "已拒绝",
+    "status_timeout": "审批已超时",
+    "status_cancelled": "已取消",
+    "timeout_hint": "超时未确认将自动拒绝"
+  },
+  "config": {
+    "enabled": {
+      "description": "启用本地桌面 Computer Use",
+      "hint": "安全总开关（默认关闭）。启用后仍需在 WebChat 中通过 /cu on 开启会话租约才可调用。"
+    },
+    "default_lease_minutes": {
+      "description": "默认会话授权时长（分钟）",
+      "hint": "执行 /cu on 未指定时长时使用的默认租约分钟数，到期后自动收回桌面控制权。"
+    },
+    "approval_timeout_seconds": {
+      "description": "审批卡等待超时（秒）",
+      "hint": "在 WebChat 中弹出应用放权审批卡后，等待管理员点击确认的最长秒数（建议小于工具超时）。"
+    },
+    "require_app_approval": {
+      "description": "按应用弹窗放权",
+      "hint": "开启后，首次操控未信任应用或全局桌面时会在 WebChat 弹出交互式审批卡。"
+    },
+    "cua_driver_command": {
+      "description": "cua-driver 可执行文件路径（可选）",
+      "hint": "留空时自动从 PATH 及常见安装路径探测 cua-driver。"
+    },
+    "model_profile": {
+      "description": "模型适配配置",
+      "hint": "优先适配 DeepSeek V4.1-Flash，后续可扩展其他多模态模型。"
+    },
+    "coordinate_mode": {
+      "description": "坐标模式",
+      "hint": "auto 将跟随所选模型配置的默认模式；image_pixels 使用截图像素坐标，normalized_1000 使用 0-1000 归一化坐标。"
+    },
+    "screenshot_max_edge": {
+      "description": "截图预缩放最大边长（像素）",
+      "hint": "发送给模型前预缩放截图，避免被 AstrBot 二次压缩导致坐标偏移。"
+    },
+    "send_screenshot_to_chat": {
+      "description": "同步发送截图到 WebChat",
+      "hint": "开启后，观察屏幕时同步把缩略截图发送到当前 WebChat 会话便于监督。"
+    },
+    "blocked_apps": {
+      "description": "应用黑名单",
+      "hint": "绝对禁止 AI 操控的应用列表（如密码管理器、系统设置等），不弹出审批直接拒绝。"
+    },
+    "preapproved_apps": {
+      "description": "预授权应用列表",
+      "hint": "在会话租约激活后无需再次弹窗即可操控的应用名称列表。"
+    },
+    "chat_language": {
+      "description": "聊天回复语言",
+      "labels": [
+        "跟随系统语言",
+        "简体中文",
+        "English"
+      ],
+      "hint": "命令回复与工具提示语言。"
+    }
+  }
+}

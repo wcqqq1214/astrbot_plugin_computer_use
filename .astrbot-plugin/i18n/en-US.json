@@ -1,0 +1,78 @@
+{
+  "metadata": {
+    "display_name": "Local Desktop Computer Use",
+    "short_desc": "Safely control your local desktop in WebChat via cua-driver.",
+    "desc": "Desktop Computer Use plugin for local AstrBot WebChat bridging cua-driver, with per-app approval cards, session leases, and DeepSeek V4 support."
+  },
+  "approval": {
+    "title": "Desktop Action Approval",
+    "app_label": "Target App",
+    "tool_label": "Action",
+    "args_label": "Parameters",
+    "approve_once": "Allow once",
+    "approve_app": "Trust app in session",
+    "deny": "Deny",
+    "status_pending": "Waiting for approval",
+    "status_approved_once": "Allowed once",
+    "status_approved_app": "Trusted for this session",
+    "status_denied": "Denied",
+    "status_timeout": "Approval timed out",
+    "status_cancelled": "Cancelled",
+    "timeout_hint": "Automatically denied if not confirmed in time"
+  },
+  "config": {
+    "enabled": {
+      "description": "Enable local desktop Computer Use",
+      "hint": "Master switch (off by default). Even when enabled, WebChat still requires an active /cu on session lease."
+    },
+    "default_lease_minutes": {
+      "description": "Default session lease (minutes)",
+      "hint": "Duration used when /cu on is invoked without a minute argument; expires automatically."
+    },
+    "approval_timeout_seconds": {
+      "description": "Approval timeout (seconds)",
+      "hint": "Max seconds to wait for an admin click on the WebChat approval card."
+    },
+    "require_app_approval": {
+      "description": "Require per-app consent",
+      "hint": "When enabled, interacting with an untrusted app or desktop-wide scope prompts an interactive card in WebChat."
+    },
+    "cua_driver_command": {
+      "description": "cua-driver binary path (optional)",
+      "hint": "Leave blank to auto-discover cua-driver from PATH and standard install locations."
+    },
+    "model_profile": {
+      "description": "Model adapter profile",
+      "hint": "DeepSeek V4.1-Flash first, extensible to other multimodal models."
+    },
+    "coordinate_mode": {
+      "description": "Coordinate mode",
+      "hint": "auto follows the model profile default; image_pixels uses returned image pixels; normalized_1000 uses a 0-1000 grid."
+    },
+    "screenshot_max_edge": {
+      "description": "Screenshot pre-scale max edge (px)",
+      "hint": "Pre-scales screenshots before sending to the LLM to avoid double-resizing coordinate drift."
+    },
+    "send_screenshot_to_chat": {
+      "description": "Send screenshots to WebChat",
+      "hint": "Also sends observation screenshots to the WebChat conversation for live supervision."
+    },
+    "blocked_apps": {
+      "description": "Blocked applications",
+      "hint": "Applications always blocked from AI control (such as password managers and System Settings)."
+    },
+    "preapproved_apps": {
+      "description": "Pre-approved applications",
+      "hint": "Applications allowed without an interactive approval card once a session lease is active."
+    },
+    "chat_language": {
+      "description": "Chat reply language",
+      "labels": [
+        "Follow system language",
+        "简体中文",
+        "English"
+      ],
+      "hint": "Language for commands, approval cards, and tool notices."
+    }
+  }
+}

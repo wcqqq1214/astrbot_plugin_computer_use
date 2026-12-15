@@ -1,0 +1,25 @@
+name: astrbot_plugin_computer_use
+display_name: 本地桌面控制
+short_desc: 通过 cua-driver 在 WebChat 中安全操控本机桌面。
+desc: 面向本地 AstrBot WebChat 的桌面 Computer Use 插件，桥接 cua-driver，内置按应用放权审批卡、会话租约与 DeepSeek V4 适配。
+version: 0.1.0
+author: wcqqq1214
+repo: https://github.com/wcqqq1214/astrbot_plugin_computer_use
+category: agent
+tags:
+  - computer-use
+  - cua-driver
+  - deepseek
+  - desktop
+  - mcp
+astrbot_version: ">=4.29.0"
+views:
+  - name: approval_card
+    target: chat_message
+    title: Computer Use Approval
+    description: Approve or deny a desktop action for an application.
+    version: 1
+    actions:
+      - approve_once
+      - approve_app
+      - deny
