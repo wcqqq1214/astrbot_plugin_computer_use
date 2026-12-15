@@ -1,7 +1,7 @@
 <h1 align="center">本地桌面控制（Computer Use）</h1>
 
 <p align="center">
-  通过 <code>cua-driver</code> 在 AstrBot WebChat 中安全操控本机桌面，内置会话租约、按应用放权审批卡与 DeepSeek V4 适配。
+  通过 <code>cua-driver</code> 在 AstrBot WebChat 中直接用自然语言安全操控本机桌面，内置按应用放权审批卡与 DeepSeek V4 适配。
 </p>
 
 <p align="center">
@@ -18,8 +18,8 @@
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
+  <a href="#自然语言使用示例">自然语言使用</a> ·
   <a href="#安全模型与放权流程">安全与放权</a> ·
-  <a href="#常用命令">常用命令</a> ·
   <a href="#插件设置">插件设置</a> ·
   <a href="#多模型适配说明">多模型适配</a> ·
   <a href="#常见问题">常见问题</a>
@@ -27,7 +27,7 @@
 
 ---
 
-本插件将 [`cua-driver`](https://github.com/trycua/cua) 的跨平台桌面自动化能力通过 MCP（`stdio`）桥接到本地运行的 AstrBot，并与 AstrBot 自带的 `local` 运行时（Shell / Python / 文件读写）互补配合。
+本插件将 [`cua-driver`](https://github.com/trycua/cua) 的跨平台桌面自动化能力通过 MCP（`stdio`）桥接到本地运行的 AstrBot，并与 AstrBot 自带的 `local` 运行时（Shell / Python / 文件读写）互补配合。**无需任何斜杠命令**，WebChat 管理员在配置中开启插件后即可直接用自然语言让模型查看并操控桌面，首次触碰具体应用时由 WebChat 审批卡片即时放权。
 
 ## 快速开始
 
@@ -44,41 +44,39 @@
 
 macOS 上安装后请执行 `cua-driver permissions grant`，在 **系统设置 → 隐私与安全性** 中为 `Cua Driver` 开启 **辅助功能（Accessibility）** 和 **屏幕录制（Screen Recording）** 权限。
 
-### 2. 配置 AstrBot 模型与插件
+### 2. 配置 AstrBot 与插件
 
 1. 安装并启用本插件，在插件设置中开启 `enabled`（默认关闭）。
 2. 在 AstrBot 模型配置中选用支持视觉与工具调用的模型（优先推荐 `deepseek-flash` / `DeepSeek-V4.1-Flash`）；若模型配置里填写了 `modalities`，请确保包含 `image`。
 3. 如需同时使用本机终端与文件能力，建议在 AstrBot 配置中将 `computer_use_runtime` 设为 `local`。
-4. 打开本地 **WebChat**（仅管理员账号可用），发送 `/cu on 15` 开启 15 分钟会话租约后即可开始对话操控桌面。
+4. 打开本地 **WebChat**（仅管理员账号可用），直接用自然语言下达任务即可。
+
+## 自然语言使用示例
+
+不需要记忆任何斜杠命令，LLM 会自行选择合适的工具（首次操控未信任应用时会在对话中弹出审批卡片）：
+
+* **操控桌面应用**：「帮我看看现在打开了哪些窗口，在备忘录里新建一条待办并写上明早 9 点开会」
+* **检查权限与状态**：「检查一下桌面控制驱动和 macOS 权限是否正常」（模型会自动调用 `cu_control(action="status")`）
+* **收回单个应用信任**：「取消本会话对 Notes 的自动放行权限」（模型会调用 `cu_control(action="untrust_app", app_name="Notes")`）
+* **停止桌面控制**：「停止本地桌面控制并关闭驱动」（模型会调用 `cu_control(action="stop")` 清理当前会话授权并关闭 `cua-driver` 进程；也可在 WebUI 对话中点击停止按钮或调用插件 Web API `/astrbot_plugin_computer_use/stop` 急停）
+
+> [!NOTE]
+> 为保证安全边界，**信任应用（`approve_app`）只能由你在 WebChat 审批卡片上手动点击或通过 `preapproved_apps` 配置授予**，LLM 自身无权为自己加白名单。
 
 ## 安全模型与放权流程
 
 参考 DeepSeek Harness 的多层防护思路，插件内置 4 道防线：
 
-1. **平台与身份锁定**：仅允许在 **WebChat** 且为 **管理员（admin）** 的会话中使用；所有外部聊天平台（QQ、微信、Telegram、Slack 等）与非管理员请求在 LLM 请求阶段即自动剥离相关工具，且在工具执行层二次拦截。
-2. **默认关闭 + 定时租约**：插件总开关默认关闭；即便开启，也必须在 WebChat 发送 `/cu on [分钟]` 才会授予临时租约，到期自动收回。随时可发送 `/cu off` 或 `/cu stop`（或调用 Web API 急停）立即中断。
+1. **平台与身份锁定**：仅允许在 **WebChat** 且为 **管理员（admin）** 的会话中使用；所有外部聊天平台（QQ、微信、Telegram、Slack 等）与非管理员请求在 LLM 请求阶段即自动剥离所有 7 个桌面工具，且在工具执行层二次拦截。
+2. **默认关闭总开关**：`enabled` 默认关闭，开启前不会向任何模型暴露桌面工具。
 3. **黑名单硬拦截**：默认拦截密码管理器与系统设置类应用（如 `1Password`、`Keychain Access`、`Passwords`、`System Settings` 等），不弹出审批直接拒绝。
-4. **按应用交互式审批卡（Per-App Consent）**：首次操控未信任的应用或全桌面区域时，工具协程挂起并在 WebChat 中弹出交互式审批卡（`仅本次允许` / `本会话信任该应用` / `拒绝`），超时未确认自动拒绝；所有审批与操作均写入 `data/plugin_data/astrbot_plugin_computer_use/audit.jsonl`（不落盘截图二进制）。
-
-## 常用命令
-
-所有 `/cu` 命令仅限 WebChat 管理员使用。
-
-| 命令 | 说明 |
-| --- | --- |
-| `/cu on [分钟]` | 开启本会话桌面控制租约（默认 15 分钟，范围 1–240），并检查 `cua-driver` 与系统权限状态。 |
-| `/cu off` | 关闭当前会话租约并取消当前会话待审批卡片。 |
-| `/cu stop` | **紧急停止**：收回全部会话租约、取消所有待审批卡片并关闭 `cua-driver` 进程。 |
-| `/cu status` | 查看当前租约剩余时间、信任列表、黑名单与 `cua-driver` 健康状态。 |
-| `/cu trust <应用名>` | 手动将某个应用加入当前会话的信任列表。 |
-| `/cu untrust <应用名>` | 将某个应用移出当前会话的信任列表。 |
+4. **按应用交互式审批卡（Per-App Consent）**：首次操控未信任的应用或全桌面区域时，工具协程挂起并在 WebChat 中弹出交互式审批卡（`仅本次允许` / `本会话信任该应用` / `拒绝`），超时未确认自动拒绝；所有审批与操作均写入 `data/plugin_data/astrbot_plugin_computer_use/audit.jsonl`（不落盘截图二进制，输入文本自动脱敏）。
 
 ## 插件设置
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled` | `false` | 安全总开关（默认关闭）。 |
-| `default_lease_minutes` | `15` | `/cu on` 未传时长时的默认租约分钟数。 |
 | `approval_timeout_seconds` | `60` | WebChat 审批卡等待超时时间（秒）。 |
 | `require_app_approval` | `true` | 是否启用按应用弹出 WebChat 审批卡。 |
 | `cua_driver_command` | 留空 | `cua-driver` 可执行文件路径；留空自动探测。 |
@@ -87,12 +85,12 @@ macOS 上安装后请执行 `cua-driver permissions grant`，在 **系统设置 
 | `screenshot_max_edge` | `1280` | 截图预缩放最大边长，避免被 AstrBot 二次压缩导致点歪。 |
 | `send_screenshot_to_chat` | `true` | 观察屏幕时是否同步将截图发到当前 WebChat 对话。 |
 | `blocked_apps` | 密码管理器/系统设置 | 绝对禁止操控的应用列表。 |
-| `preapproved_apps` | `[]` | 激活租约后免弹窗直接信任的应用列表。 |
-| `chat_language` | `auto` | 命令与提示语言（`auto`、`zh-CN`、`en-US`）。 |
+| `preapproved_apps` | `[]` | 无需弹窗即可直接信任的应用列表。 |
+| `chat_language` | `auto` | 工具提示与审批回退文本语言（`auto`、`zh-CN`、`en-US`）。 |
 
 ## 多模型适配说明
 
-插件提供 6 个收敛后的桌面工具：`cu_list_windows`、`cu_observe`、`cu_click`、`cu_type`、`cu_scroll_drag`、`cu_window_action`，优先走无障碍元素（`element_token` + 后台操作不抢焦点），画布/自定义界面再回退到截图坐标。
+插件提供 7 个收敛后的工具：`cu_control`、`cu_list_windows`、`cu_observe`、`cu_click`、`cu_type`、`cu_scroll_drag`、`cu_window_action`，优先走无障碍元素（`element_token` + 后台操作不抢焦点），画布/自定义界面再回退到截图坐标。
 
 * **DeepSeek（当前默认优先适配）**：针对 `DeepSeek-V4.1-Flash` 使用 `image_pixels` 坐标与 AX-first 工作流，并配合 AstrBot 的 `reasoning_content` 回传链路。
 * **后续扩展模型**：可在设置中切换 `model_profile`（如 `gemini` 默认映射 `normalized_1000` 0–1000 网格，`claude` / `generic` 使用像素坐标），并在 `src/model_profile.py` 中继续按模型族扩展提示词与坐标映射。

@@ -47,7 +47,7 @@ def register_routes(
             return json_response(
                 {"status": "error", "message": "unauthorized"}, status_code=403
             )
-        leases = policy.revoke_all()
+        cleared_sessions = policy.clear_all()
         cancelled = approval.cancel_all()
         await driver.close()
         audit.record(
@@ -62,7 +62,7 @@ def register_routes(
         return json_response(
             {
                 "status": "ok",
-                "revoked_leases": leases,
+                "cleared_sessions": cleared_sessions,
                 "cancelled_approvals": cancelled,
             }
         )
@@ -77,5 +77,5 @@ def register_routes(
         "/astrbot_plugin_computer_use/stop",
         handle_stop,
         ["POST"],
-        "Emergency stop for all Computer Use leases and cua-driver",
+        "Emergency stop for all Computer Use sessions and cua-driver",
     )

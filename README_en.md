@@ -1,7 +1,7 @@
 <h1 align="center">Local Desktop Computer Use</h1>
 
 <p align="center">
-  Safely control your local desktop from AstrBot WebChat via <code>cua-driver</code>, featuring session leases, per-app approval cards, and DeepSeek V4 support.
+  Safely control your local desktop directly from AstrBot WebChat using natural language and <code>cua-driver</code>, with per-app approval cards and DeepSeek V4 support.
 </p>
 
 <p align="center">
@@ -18,8 +18,8 @@
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> ·
+  <a href="#natural-language-usage">Natural-Language Usage</a> ·
   <a href="#security-and-consent-flow">Security & Consent</a> ·
-  <a href="#commands">Commands</a> ·
   <a href="#plugin-settings">Plugin Settings</a> ·
   <a href="#multi-model-adaptation">Multi-Model Support</a> ·
   <a href="#faq">FAQ</a>
@@ -27,7 +27,7 @@
 
 ---
 
-This plugin bridges [`cua-driver`](https://github.com/trycua/cua) into a locally running AstrBot instance over MCP (`stdio`), complementing AstrBot's built-in `local` runtime (shell, Python, and filesystem tools).
+This plugin bridges [`cua-driver`](https://github.com/trycua/cua) into a locally running AstrBot instance over MCP (`stdio`), complementing AstrBot's built-in `local` runtime (shell, Python, and filesystem tools). **No slash commands are required**: once enabled, WebChat administrators can ask the agent to inspect or operate desktop apps directly in natural language, gated by interactive WebChat per-app approval cards.
 
 ## Quick start
 
@@ -49,36 +49,34 @@ On macOS, run `cua-driver permissions grant` and enable **Accessibility** and **
 1. Install and enable this plugin, then turn on `enabled` in plugin settings (disabled by default).
 2. Select a vision + tool-calling model in AstrBot (`deepseek-flash` / `DeepSeek-V4.1-Flash` recommended first). If `modalities` is configured on the provider, make sure `image` is included.
 3. Optionally set `computer_use_runtime` to `local` in AstrBot settings if you also want local shell and file tools.
-4. Open **WebChat** as an administrator and run `/cu on 15` to grant a 15-minute desktop lease before asking the agent to operate desktop apps.
+4. Open **WebChat** as an administrator and ask the agent in plain language to perform desktop tasks.
+
+## Natural-language usage
+
+No slash commands needed—the LLM selects the appropriate tools automatically, and your first interaction with any untrusted app raises a confirmation card in WebChat:
+
+* **Operate desktop apps**: *"List open windows and add a note in Notes reminding me about the 9am meeting."*
+* **Check permissions and status**: *"Check if cua-driver and macOS permissions are ready."* (calls `cu_control(action="status")`)
+* **Revoke trust for an app**: *"Revoke session trust for Notes."* (calls `cu_control(action="untrust_app", app_name="Notes")`)
+* **Stop desktop control**: *"Stop local desktop control and close the driver."* (calls `cu_control(action="stop")`; you can also call the plugin Web API `/astrbot_plugin_computer_use/stop`)
+
+> [!NOTE]
+> For safety, **app trust (`approve_app`) can only be granted by a human clicking the WebChat approval card or via `preapproved_apps` in settings**—the LLM cannot add apps to its own trust list.
 
 ## Security and consent flow
 
 Inspired by DeepSeek Harness's layered guardrails, the plugin enforces 4 gates:
 
-1. **WebChat + Admin Only**: Desktop tools are stripped from LLM requests on all non-WebChat platforms and non-admin callers, and rejected again at tool execution time.
-2. **Off by Default + Time-Bounded Lease**: Requires both the `enabled` setting and an active `/cu on [minutes]` session lease. Leases expire automatically and can be terminated anytime via `/cu off`, `/cu stop`, or the Web API stop endpoint.
+1. **WebChat + Admin Only**: All 7 desktop tools are stripped from LLM requests on non-WebChat platforms and non-admin callers, and rejected again at tool execution time.
+2. **Off by Default**: The `enabled` master switch defaults to `false`.
 3. **Hard Blocklist**: Sensitive applications (password managers, Keychain Access, System Settings, etc.) are denied immediately without raising an approval card.
-4. **Interactive Per-App Approval Cards**: First interaction with an untrusted app or desktop-wide scope pauses the tool call and renders an interactive WebChat card (**Allow once** / **Trust app in session** / **Deny**), timing out safely if unconfirmed. Actions are recorded to `data/plugin_data/astrbot_plugin_computer_use/audit.jsonl` without writing screenshot binaries.
-
-## Commands
-
-All `/cu` commands require an administrator in WebChat.
-
-| Command | Description |
-| --- | --- |
-| `/cu on [minutes]` | Grant a desktop lease for the current WebChat session (default 15, range 1–240) and check `cua-driver` & OS permissions. |
-| `/cu off` | Revoke the current session lease and cancel pending approvals in this session. |
-| `/cu stop` | **Emergency stop**: revoke all leases, cancel all pending approvals, and shut down `cua-driver`. |
-| `/cu status` | Show lease status, trusted/blocked apps, model profile, and `cua-driver` health. |
-| `/cu trust <app>` | Manually trust an app for the active session lease. |
-| `/cu untrust <app>` | Remove an app from the session trust set. |
+4. **Interactive Per-App Approval Cards**: First interaction with an untrusted app or desktop-wide scope pauses the tool call and renders an interactive WebChat card (**Allow once** / **Trust app in session** / **Deny**), timing out safely if unconfirmed. Actions are recorded to `data/plugin_data/astrbot_plugin_computer_use/audit.jsonl` without writing screenshot binaries and with typed text redacted.
 
 ## Plugin settings
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | `enabled` | `false` | Master switch (disabled by default). |
-| `default_lease_minutes` | `15` | Default lease duration when `/cu on` omits minutes. |
 | `approval_timeout_seconds` | `60` | Timeout in seconds waiting for an approval card click. |
 | `require_app_approval` | `true` | Require interactive WebChat approval per untrusted app. |
 | `cua_driver_command` | *(empty)* | Optional path to `cua-driver`; auto-discovered when blank. |
@@ -87,12 +85,12 @@ All `/cu` commands require an administrator in WebChat.
 | `screenshot_max_edge` | `1280` | Pre-scale max edge to avoid double-resizing drift in AstrBot. |
 | `send_screenshot_to_chat` | `true` | Also send observation screenshots to WebChat for live supervision. |
 | `blocked_apps` | password managers / settings | Applications always blocked from AI control. |
-| `preapproved_apps` | `[]` | Applications allowed without prompting while a lease is active. |
-| `chat_language` | `auto` | Language for command replies and notices (`auto`, `zh-CN`, `en-US`). |
+| `preapproved_apps` | `[]` | Applications allowed without prompting. |
+| `chat_language` | `auto` | Language for tool notices and fallback messages (`auto`, `zh-CN`, `en-US`). |
 
 ## Multi-model adaptation
 
-The plugin exposes 6 focused tools (`cu_list_windows`, `cu_observe`, `cu_click`, `cu_type`, `cu_scroll_drag`, `cu_window_action`), preferring Accessibility `element_token` + background delivery and falling back to screenshot coordinates on custom/canvas UIs.
+The plugin exposes 7 focused tools (`cu_control`, `cu_list_windows`, `cu_observe`, `cu_click`, `cu_type`, `cu_scroll_drag`, `cu_window_action`), preferring Accessibility `element_token` + background delivery and falling back to screenshot coordinates on custom/canvas UIs.
 
 * **DeepSeek (first-class default)**: Tuned for `DeepSeek-V4.1-Flash` using `image_pixels` coordinates and AX-first guidance.
 * **Extensible profiles**: Switch `model_profile` (e.g. `gemini` defaults to `normalized_1000` 0–1000 grids; `claude` / `generic` use `image_pixels`) or add new profiles in `src/model_profile.py` without changing the driver or security layer.

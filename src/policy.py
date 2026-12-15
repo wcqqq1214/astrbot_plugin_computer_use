@@ -1,10 +1,8 @@
-"""Security policy, session leases, and per-app consent state."""
+"""Security policy and per-app consent state (WebChat + admin gated)."""
 
 from __future__ import annotations
 
-import time
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Literal
 
 AppDecision = Literal["allow", "need_approval", "deny_blocked"]
@@ -30,25 +28,6 @@ def normalize_app_name(name: str | None) -> str:
     return " ".join(cleaned.lower().split())
 
 
-@dataclass
-class SessionLease:
-    """Time-bounded authorization lease for one WebChat session."""
-
-    umo: str
-    expires_at: float
-    created_by: str
-    trusted_apps: set[str] = field(default_factory=set)
-    granted_at: float = field(default_factory=time.time)
-
-    def is_active(self, now: float | None = None) -> bool:
-        current = time.time() if now is None else now
-        return current < self.expires_at
-
-    def remaining_seconds(self, now: float | None = None) -> int:
-        current = time.time() if now is None else now
-        return max(0, int(self.expires_at - current))
-
-
 @dataclass(frozen=True)
 class GateCheckResult:
     """Result of evaluating session-level access controls."""
@@ -58,17 +37,11 @@ class GateCheckResult:
 
 
 class PolicyEngine:
-    """Enforces WebChat-only, admin-only, lease TTL, and per-app consent."""
+    """Enforces WebChat-only, admin-only, blocklist, and per-app consent."""
 
-    def __init__(
-        self,
-        config: dict[str, Any] | None = None,
-        *,
-        clock: Callable[[], float] | None = None,
-    ) -> None:
+    def __init__(self, config: dict[str, Any] | None = None) -> None:
         self._config: dict[str, Any] = dict(config or {})
-        self._clock = clock or time.time
-        self._leases: dict[str, SessionLease] = {}
+        self._trusted_apps: dict[str, set[str]] = {}
 
     def update_config(self, config: dict[str, Any]) -> None:
         """Replace the active plugin configuration snapshot."""
@@ -81,15 +54,6 @@ class PolicyEngine:
     @property
     def require_app_approval(self) -> bool:
         return bool(self._config.get("require_app_approval", True))
-
-    @property
-    def default_lease_minutes(self) -> int:
-        raw = self._config.get("default_lease_minutes", 15)
-        try:
-            minutes = int(raw)
-        except (TypeError, ValueError):
-            return 15
-        return max(1, min(240, minutes))
 
     @property
     def approval_timeout_seconds(self) -> int:
@@ -126,87 +90,48 @@ class PolicyEngine:
         *,
         platform_name: str,
         is_admin: bool,
-        umo: str,
     ) -> GateCheckResult:
-        """Evaluate global switch, platform, role, and active session lease."""
+        """Evaluate global switch, WebChat platform, and administrator role."""
         if not self.enabled:
             return GateCheckResult(False, "plugin_disabled")
         if platform_name != "webchat":
             return GateCheckResult(False, "only_webchat")
         if not is_admin:
             return GateCheckResult(False, "admin_only")
-        lease = self.get_active_lease(umo)
-        if lease is None:
-            return GateCheckResult(False, "lease_inactive")
         return GateCheckResult(True)
 
-    def grant_lease(
-        self,
-        umo: str,
-        *,
-        minutes: int | None = None,
-        actor: str = "admin",
-    ) -> SessionLease:
-        """Create or refresh a time-bounded lease for a WebChat session."""
-        duration_min = self.default_lease_minutes if minutes is None else minutes
-        duration_min = max(1, min(240, int(duration_min)))
-        now = self._clock()
-        existing = self._leases.get(umo)
-        trusted = (
-            set(existing.trusted_apps)
-            if existing and existing.is_active(now)
-            else set()
-        )
-        lease = SessionLease(
-            umo=umo,
-            expires_at=now + duration_min * 60,
-            created_by=actor,
-            trusted_apps=trusted,
-            granted_at=now,
-        )
-        self._leases[umo] = lease
-        return lease
-
-    def get_active_lease(self, umo: str) -> SessionLease | None:
-        """Return the active lease for a session, pruning if expired."""
-        lease = self._leases.get(umo)
-        if lease is None:
-            return None
-        now = self._clock()
-        if not lease.is_active(now):
-            self._leases.pop(umo, None)
-            return None
-        return lease
-
-    def revoke_lease(self, umo: str) -> bool:
-        """Revoke one session lease."""
-        return self._leases.pop(umo, None) is not None
-
-    def revoke_all(self) -> int:
-        """Revoke all active session leases."""
-        count = len(self._leases)
-        self._leases.clear()
-        return count
-
     def trust_app(self, umo: str, app_name: str) -> bool:
-        """Trust an app for the lifetime of the active lease."""
-        lease = self.get_active_lease(umo)
+        """Trust an app for the current WebChat session (called on user approval)."""
         norm = normalize_app_name(app_name)
-        if lease is None or not norm:
+        if not norm or norm in self.blocked_apps():
             return False
-        if norm in self.blocked_apps():
-            return False
-        lease.trusted_apps.add(norm)
+        self._trusted_apps.setdefault(umo, set()).add(norm)
         return True
 
     def untrust_app(self, umo: str, app_name: str) -> bool:
         """Remove an app from the session trust set."""
-        lease = self.get_active_lease(umo)
         norm = normalize_app_name(app_name)
-        if lease is None or norm not in lease.trusted_apps:
+        trusted = self._trusted_apps.get(umo)
+        if not trusted or norm not in trusted:
             return False
-        lease.trusted_apps.remove(norm)
+        trusted.remove(norm)
+        if not trusted:
+            self._trusted_apps.pop(umo, None)
         return True
+
+    def trusted_apps(self, umo: str) -> list[str]:
+        """Return sorted trusted app names for a session."""
+        return sorted(self._trusted_apps.get(umo, set()))
+
+    def clear_session(self, umo: str) -> bool:
+        """Clear session-level trusted apps for one conversation."""
+        return self._trusted_apps.pop(umo, None) is not None
+
+    def clear_all(self) -> int:
+        """Clear session-level trusted apps across all sessions."""
+        count = len(self._trusted_apps)
+        self._trusted_apps.clear()
+        return count
 
     def check_app(
         self,
@@ -224,9 +149,7 @@ class PolicyEngine:
         if norm in blocked or any(b in norm for b in blocked):
             return "deny_blocked"
 
-        lease = self.get_active_lease(umo)
-        trusted = lease.trusted_apps if lease is not None else set()
-
+        trusted = self._trusted_apps.get(umo, set())
         if is_desktop_wide:
             if "desktop" in trusted:
                 return "allow"
@@ -238,25 +161,13 @@ class PolicyEngine:
         return "need_approval" if self.require_app_approval else "allow"
 
     def status_snapshot(self, umo: str | None = None) -> dict[str, Any]:
-        """Return a serializable summary for commands and Web API."""
-        now = self._clock()
-        active_leases: dict[str, dict[str, Any]] = {}
-        for key in list(self._leases):
-            lease = self.get_active_lease(key)
-            if lease is not None:
-                active_leases[key] = {
-                    "created_by": lease.created_by,
-                    "remaining_seconds": lease.remaining_seconds(now),
-                    "trusted_apps": sorted(lease.trusted_apps),
-                }
-        current = active_leases.get(umo) if umo else None
+        """Return a serializable summary for LLM status queries and Web API."""
         return {
             "enabled": self.enabled,
             "require_app_approval": self.require_app_approval,
-            "default_lease_minutes": self.default_lease_minutes,
             "approval_timeout_seconds": self.approval_timeout_seconds,
             "blocked_apps": sorted(self.blocked_apps()),
             "preapproved_apps": sorted(self.preapproved_apps()),
-            "active_lease": current,
-            "active_lease_count": len(active_leases),
+            "trusted_apps": self.trusted_apps(umo) if umo else [],
+            "active_session_count": len(self._trusted_apps),
         }

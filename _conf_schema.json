@@ -3,13 +3,7 @@
     "description": "启用本地桌面 Computer Use",
     "type": "bool",
     "default": false,
-    "hint": "安全总开关（默认关闭）。开启后仍需在 WebChat 中通过 /cu on 开启会话租约才可调用。"
-  },
-  "default_lease_minutes": {
-    "description": "默认会话授权时长（分钟）",
-    "type": "int",
-    "default": 15,
-    "hint": "执行 /cu on 未指定时长时使用的默认租约分钟数，到期后自动收回桌面控制权。"
+    "hint": "安全总开关（默认关闭）。开启后，WebChat 管理员即可直接用自然语言调用本机桌面控制。"
   },
   "approval_timeout_seconds": {
     "description": "审批卡等待超时（秒）",
@@ -82,7 +76,7 @@
     "description": "预授权应用列表",
     "type": "list",
     "default": [],
-    "hint": "在会话租约激活后无需再次弹窗即可操控的应用名称列表。"
+    "hint": "无需再次弹窗即可直接操控的应用名称列表。"
   },
   "chat_language": {
     "description": "聊天回复语言",
@@ -98,6 +92,6 @@
       "简体中文",
       "English"
     ],
-    "hint": "命令回复与工具提示语言。"
+    "hint": "工具提示与审批回退文本语言。"
   }
 }

@@ -1,8 +1,8 @@
 {
   "metadata": {
     "display_name": "本地桌面控制",
-    "short_desc": "通过 cua-driver 在 WebChat 中安全操控本机桌面。",
-    "desc": "面向本地 AstrBot WebChat 的桌面 Computer Use 插件，桥接 cua-driver，内置按应用放权审批卡、会话租约与 DeepSeek V4 适配。"
+    "short_desc": "通过 cua-driver 在 WebChat 中用自然语言安全操控本机桌面。",
+    "desc": "面向本地 AstrBot WebChat 的桌面 Computer Use 插件，桥接 cua-driver，支持自然语言直连调用、按应用放权审批卡与 DeepSeek V4 适配。"
   },
   "approval": {
     "title": "桌面操作授权确认",
@@ -23,11 +23,7 @@
   "config": {
     "enabled": {
       "description": "启用本地桌面 Computer Use",
-      "hint": "安全总开关（默认关闭）。启用后仍需在 WebChat 中通过 /cu on 开启会话租约才可调用。"
-    },
-    "default_lease_minutes": {
-      "description": "默认会话授权时长（分钟）",
-      "hint": "执行 /cu on 未指定时长时使用的默认租约分钟数，到期后自动收回桌面控制权。"
+      "hint": "安全总开关（默认关闭）。开启后，WebChat 管理员即可直接用自然语言调用本机桌面控制。"
     },
     "approval_timeout_seconds": {
       "description": "审批卡等待超时（秒）",
@@ -63,7 +59,7 @@
     },
     "preapproved_apps": {
       "description": "预授权应用列表",
-      "hint": "在会话租约激活后无需再次弹窗即可操控的应用名称列表。"
+      "hint": "无需再次弹窗即可直接操控的应用名称列表。"
     },
     "chat_language": {
       "description": "聊天回复语言",
@@ -72,7 +68,7 @@
         "简体中文",
         "English"
       ],
-      "hint": "命令回复与工具提示语言。"
+      "hint": "工具提示与审批回退文本语言。"
     }
   }
 }

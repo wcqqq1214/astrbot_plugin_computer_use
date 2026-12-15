@@ -1,8 +1,8 @@
 {
   "metadata": {
     "display_name": "Local Desktop Computer Use",
-    "short_desc": "Safely control your local desktop in WebChat via cua-driver.",
-    "desc": "Desktop Computer Use plugin for local AstrBot WebChat bridging cua-driver, with per-app approval cards, session leases, and DeepSeek V4 support."
+    "short_desc": "Safely control your local desktop in WebChat via natural language and cua-driver.",
+    "desc": "Desktop Computer Use plugin for local AstrBot WebChat bridging cua-driver, supporting direct natural-language invocation, per-app approval cards, and DeepSeek V4."
   },
   "approval": {
     "title": "Desktop Action Approval",
@@ -23,11 +23,7 @@
   "config": {
     "enabled": {
       "description": "Enable local desktop Computer Use",
-      "hint": "Master switch (off by default). Even when enabled, WebChat still requires an active /cu on session lease."
-    },
-    "default_lease_minutes": {
-      "description": "Default session lease (minutes)",
-      "hint": "Duration used when /cu on is invoked without a minute argument; expires automatically."
+      "hint": "Master switch (off by default). Once enabled, WebChat admins can invoke desktop control directly in natural language."
     },
     "approval_timeout_seconds": {
       "description": "Approval timeout (seconds)",
@@ -63,7 +59,7 @@
     },
     "preapproved_apps": {
       "description": "Pre-approved applications",
-      "hint": "Applications allowed without an interactive approval card once a session lease is active."
+      "hint": "Applications allowed without an interactive approval card."
     },
     "chat_language": {
       "description": "Chat reply language",
@@ -72,7 +68,7 @@
         "简体中文",
         "English"
       ],
-      "hint": "Language for commands, approval cards, and tool notices."
+      "hint": "Language for tool errors and approval fallback notices."
     }
   }
 }

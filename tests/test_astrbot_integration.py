@@ -39,12 +39,13 @@ from astrbot_plugin_computer_use.src.tools import COMPUTER_USE_TOOL_NAMES
 class _StubDriver:
     def __init__(self) -> None:
         self.clicks: list[dict] = []
+        self.closed = False
 
     async def start(self) -> None:
         return None
 
     async def close(self) -> None:
-        return None
+        self.closed = True
 
     async def health_check(self) -> dict:
         return {
@@ -191,7 +192,7 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(specs[0].actions, ["approve_once", "approve_app", "deny"])
         self.assertTrue((PLUGIN_ROOT / specs[0].entry).is_file())
 
-    async def test_tool_filtering_and_mid_turn_approval_wakeup(self) -> None:
+    async def test_direct_natural_language_flow_and_mid_turn_approval(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ctx = _DummyContext(Path(tmp))
             schema = json.loads(
@@ -225,11 +226,11 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
             plugin.approval._emit_view_fn = fake_emit
 
             try:
-                # 1. All 6 tools registered
+                # 1. All 7 tools registered (including cu_control)
                 registered = {t.name for t in ctx._tool_mgr.func_list}
                 self.assertEqual(registered, set(COMPUTER_USE_TOOL_NAMES))
 
-                # 2. Non-webchat / inactive lease strips tools in on_llm_request
+                # 2. Non-webchat / non-admin strips tools in on_llm_request
                 toolset = ToolSet()
                 for t in ctx._tool_mgr.func_list:
                     toolset.add_tool(t)
@@ -240,12 +241,18 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertTrue(qq_req.func_tool.empty())
 
-                # 3. Grant lease in WebChat -> prompt injected and tools preserved
+                member_req = ProviderRequest(prompt="hi", func_tool=toolset)
+                await plugin.filter_tools_and_inject_prompt(
+                    _DummyEvent(platform_name="webchat", role="member"), member_req
+                )
+                self.assertTrue(member_req.func_tool.empty())
+
+                # 3. WebChat admin gets tools & prompt immediately without any slash command
                 web_event = _DummyEvent(platform_name="webchat", role="admin")
-                plugin.policy.grant_lease(web_event.unified_msg_origin, minutes=5)
                 web_req = ProviderRequest(prompt="open notes", func_tool=toolset)
                 await plugin.filter_tools_and_inject_prompt(web_event, web_req)
                 self.assertIn("<local_computer_use>", web_req.system_prompt)
+                self.assertIn("cu_control", web_req.system_prompt)
                 self.assertFalse(web_req.func_tool.empty())
 
                 # 4. Run cu_click on untrusted app -> emits approval_card and suspends until UIInteraction
@@ -312,5 +319,29 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('"ok": true', str(token_click_result))
                 self.assertEqual(len(emitted_cards), 1)
                 self.assertEqual(len(stub_driver.clicks), 2)
+
+                # 7. Natural-language cu_control actions: status -> untrust_app -> stop
+                control_tool = next(t for t in plugin._tools if t.name == "cu_control")
+                status_res = json.loads(
+                    str(await control_tool.call(run_ctx, action="status"))
+                )
+                self.assertTrue(status_res["ok"])
+                self.assertEqual(status_res["policy"]["trusted_apps"], ["notes"])
+
+                untrust_res = json.loads(
+                    str(
+                        await control_tool.call(
+                            run_ctx, action="untrust_app", app_name="Notes"
+                        )
+                    )
+                )
+                self.assertTrue(untrust_res["removed"])
+                self.assertEqual(untrust_res["trusted_apps"], [])
+
+                stop_res = json.loads(
+                    str(await control_tool.call(run_ctx, action="stop"))
+                )
+                self.assertTrue(stop_res["ok"])
+                self.assertTrue(stub_driver.closed)
             finally:
                 await plugin.terminate()

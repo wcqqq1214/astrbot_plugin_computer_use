@@ -31,6 +31,7 @@ from .policy import PolicyEngine
 
 COMPUTER_USE_TOOL_NAMES = frozenset(
     {
+        "cu_control",
         "cu_list_windows",
         "cu_observe",
         "cu_click",
@@ -139,10 +140,9 @@ async def _preflight_and_authorize(
     gate = state.policy.check_gate(
         platform_name=platform_name,
         is_admin=is_admin,
-        umo=umo,
     )
     if not gate.allowed:
-        err = t(gate.reason_key or "lease_inactive", lang=lang)
+        err = t(gate.reason_key or "admin_only", lang=lang)
         state.audit.record(
             phase="denied",
             umo=umo,
@@ -391,6 +391,135 @@ class CuListWindowsTool(FunctionTool):
                 error=err_msg,
             )
             return err_msg
+
+
+@dataclass
+class CuControlTool(FunctionTool):
+    state: DesktopToolState = field(kw_only=True, repr=False)
+    name: str = "cu_control"
+    description: str = (
+        "Inspect local Computer Use driver health and permissions, revoke trust for an app, "
+        "or stop/reset the active Computer Use session when asked in natural language."
+    )
+    execution_timeout: int | None = 60
+    parameters: dict = field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["status", "untrust_app", "stop"],
+                    "default": "status",
+                },
+                "app_name": {
+                    "type": "string",
+                    "description": "App name to untrust when action='untrust_app'.",
+                },
+            },
+            "required": ["action"],
+        }
+    )
+
+    async def call(
+        self,
+        context: ContextWrapper[AstrAgentContext],
+        action: str = "status",
+        app_name: str | None = None,
+    ) -> ToolExecResult:
+        args = {"action": action, "app_name": app_name}
+        _, err = await _preflight_and_authorize(
+            self.state,
+            context,
+            tool_name=self.name,
+            args_summary=args,
+            skip_app_gate=True,
+        )
+        if err:
+            return err
+
+        umo = context.context.event.unified_msg_origin
+        actor = str(context.context.event.get_sender_id() or "unknown")
+        started = time.monotonic()
+
+        if action == "status":
+            try:
+                health = await self.state.driver.health_check()
+            except (DriverError, OSError, RuntimeError, ValueError) as exc:
+                health = {"installed": True, "overall": "error", "error": str(exc)}
+            cfg = self.state.config_getter()
+            profile, coord_mode = resolve_profile(
+                str(cfg.get("model_profile", "deepseek")),
+                str(cfg.get("coordinate_mode", "auto")),
+            )
+            self.state.audit.record(
+                phase="submit",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app="System",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=True,
+            )
+            return _to_json(
+                {
+                    "ok": True,
+                    "policy": self.state.policy.status_snapshot(umo),
+                    "pending_approvals": self.state.approval.pending_count,
+                    "driver": health,
+                    "model_profile": profile.name,
+                    "coordinate_mode": coord_mode,
+                }
+            )
+
+        if action == "untrust_app":
+            if not app_name or not app_name.strip():
+                return "error: `untrust_app` requires `app_name`."
+            removed = self.state.policy.untrust_app(umo, app_name)
+            self.state.audit.record(
+                phase="submit",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=app_name.strip(),
+                args_summary=args,
+                decision="untrust_app",
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=True,
+            )
+            return _to_json(
+                {
+                    "ok": True,
+                    "app_name": app_name.strip(),
+                    "removed": removed,
+                    "trusted_apps": self.state.policy.trusted_apps(umo),
+                }
+            )
+
+        if action == "stop":
+            cleared = self.state.policy.clear_session(umo)
+            cancelled = self.state.approval.cancel_umo(umo)
+            await self.state.driver.close()
+            self.state.audit.record(
+                phase="stop",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app="System",
+                args_summary=args,
+                decision="stop",
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=True,
+            )
+            return _to_json(
+                {
+                    "ok": True,
+                    "cleared_session_trust": cleared,
+                    "cancelled_approvals": cancelled,
+                }
+            )
+
+        return f"error: Unsupported cu_control action: {action}"
 
 
 @dataclass
