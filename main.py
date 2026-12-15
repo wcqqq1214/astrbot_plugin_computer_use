@@ -11,6 +11,11 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.interactive_ui import ViewResult
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star, register
+from astrbot.core.astr_agent_runtime.main_agent.providers import (
+    resolve_fallback_providers,
+    select_image_provider,
+    supports_modality,
+)
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .src.approval import ApprovalManager
@@ -151,15 +156,24 @@ class ComputerUsePlugin(Star):
                 umo=event.unified_msg_origin
             )
         )
-        profile_name = self.config.get("model_profile", "deepseek")
-        if provider and provider.provider_config.get("type") == "OpenAI Subscribe":
-            model = (
-                request.model
-                or event.get_extra("selected_model")
-                or provider.get_model()
+        model = request.model or event.get_extra("selected_model")
+        if provider and request.image_urls and not supports_modality(provider, "image"):
+            config = self.context.get_config(umo=event.unified_msg_origin)
+            model_config = config.get("agent", {}).get("config", {}).get("model", {})
+            fallbacks = resolve_fallback_providers(
+                provider, self.context, model_config.get("fallback_provider_ids", [])
             )
-            if model.lower().startswith("gpt-"):
-                profile_name = "gpt"
+            image_provider = select_image_provider(provider, request, fallbacks)
+            if image_provider is not provider:
+                provider = image_provider
+                model = None
+        profile_name = self.config.get("model_profile", "deepseek")
+        if (
+            provider
+            and provider.provider_config.get("type") == "OpenAI Subscribe"
+            and (model or provider.get_model()).lower().startswith("gpt-")
+        ):
+            profile_name = "gpt"
         profile = resolve_profile(profile_name, self.config.get("coordinate_mode"))
         event.set_extra(PROFILE_KEY, profile)
         trusted = self.policy.trusted_apps(event.unified_msg_origin)

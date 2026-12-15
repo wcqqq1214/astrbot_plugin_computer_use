@@ -12,7 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 from PIL import Image
@@ -32,6 +32,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
+from astrbot.core.provider import Provider
 from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.provider.func_tool_manager import FunctionToolManager
 from astrbot_plugin_computer_use.main import ComputerUsePlugin
@@ -574,3 +575,94 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cfg["permission_mode"], "approval")
             finally:
                 await plugin.terminate()
+
+
+class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ctx = _DummyContext(root)
+        cfg = AstrBotConfig(
+            config_path=str(root / "plugin.json"),
+            schema=json.loads((PLUGIN_ROOT / "_conf_schema.json").read_text()),
+        )
+        cfg.update(
+            enabled=True, permission_mode="full_access", send_screenshot_to_chat=False
+        )
+        self.plugin = ComputerUsePlugin(self.ctx, cfg)
+        self.addAsyncCleanup(self.plugin.terminate)
+        self.tools = {tool.name: tool for tool in self.plugin._tools}
+        self.event = _DummyEvent()
+        self.run_ctx = ContextWrapper(
+            context=AstrAgentContext(context=self.ctx, event=self.event)
+        )
+
+    async def test_interleaved_observations_keep_each_chats_diff_and_click_target(
+        self,
+    ) -> None:
+        other = _DummyEvent(session_id="webchat!astrbot!second")
+        second = ContextWrapper(context=AstrAgentContext(context=self.ctx, event=other))
+        requests = []
+
+        async def call_tool(name, arguments, **kwargs):
+            if name == "list_windows":
+                return await _StubDriver().list_windows()
+            requests.append(arguments)
+            return {"structured": {"snapshot_id": f"s{len(requests)}"}}
+
+        with patch.object(self.plugin.driver, "_call_tool", call_tool):
+            for run in (self.run_ctx, second, self.run_ctx):
+                await self.tools["cu_observe"].call(
+                    run,
+                    pid=123,
+                    window_id=456,
+                    include_screenshot=False,
+                    since="latest",
+                )
+            await self.tools["cu_click"].call(second, element_token="s2:1")
+        a, b, diff, click = requests
+        self.assertNotEqual(a["session"], b["session"])
+        self.assertIsNone(b["since"])
+        self.assertEqual(diff["since"], "s1")
+        self.assertEqual(click["session"], b["session"])
+
+    async def test_image_fallback_uses_gpt_despite_selected_text_model(self) -> None:
+        self.ctx.current_provider = SimpleNamespace(
+            provider_config={
+                "id": "text",
+                "type": "openai_chat_completion",
+                "modalities": ["text"],
+            }
+        )
+        vision = Mock(
+            spec=Provider,
+            provider_config={
+                "id": "vision",
+                "type": "OpenAI Subscribe",
+                "modalities": ["image", "tool_use"],
+            },
+        )
+        vision.get_model.return_value = "gpt-5.4-mini"
+        self.ctx.provider_manager.inst_map["vision"] = vision
+        self.ctx._config["agent"] = {
+            "config": {"model": {"fallback_provider_ids": ["vision"]}}
+        }
+        self.event.set_extra("selected_model", "deepseek-flash")
+        await self.plugin.filter_tools_and_inject_prompt(
+            self.event, ProviderRequest(image_urls=["test.png"])
+        )
+        self.plugin.tool_state.driver = _StubDriver()
+        status = json.loads(await self.tools["cu_control"].call(self.run_ctx))
+        self.assertEqual(status["model_profile"], "gpt")
+
+    async def test_key_failure_preserves_text_result(self) -> None:
+        driver = _StubDriver()
+        self.plugin.tool_state.driver = driver
+        with patch.object(driver, "press_key", side_effect=RuntimeError("key failed")):
+            partial = await self.tools["cu_type"].call(
+                self.run_ctx, pid=123, window_id=456, text="example", key="return"
+            )
+        result = json.loads(partial)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["results"], [{"typed": True}])
+        self.assertEqual(result["failed_step"], "press_key")
+        self.assertIn("key failed", result["error"])

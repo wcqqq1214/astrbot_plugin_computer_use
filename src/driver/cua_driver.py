@@ -124,11 +124,9 @@ class CuaDriver:
         self,
         *,
         command_getter: Callable[[], str | None] | None = None,
-        session_id: str = "astrbot",
         session_factory: Callable[[str], Any] | None = None,
     ) -> None:
         self._command_getter = command_getter or (lambda: None)
-        self._session_id = session_id
         self._session_factory = session_factory or _default_session_factory
         self.stopped = False
         self._lock = asyncio.Lock()
@@ -319,14 +317,15 @@ class CuaDriver:
             "text": report.get("text", ""),
         }
 
-    async def list_apps(self) -> list[dict[str, Any]]:
+    async def list_apps(self, *, session: str) -> list[dict[str, Any]]:
         """Return installed application names and bundle identifiers."""
-        result = await self._call_tool("list_apps", {"session": self._session_id})
+        result = await self._call_tool("list_apps", {"session": session})
         return result["structured"]["apps"]
 
     async def list_windows(
         self,
         *,
+        session: str,
         app: str | None = None,
         pid: int | None = None,
         on_screen_only: bool = True,
@@ -337,13 +336,14 @@ class CuaDriver:
                 "app": app,
                 "pid": pid,
                 "on_screen_only": on_screen_only,
-                "session": self._session_id,
+                "session": session,
             },
         )
 
     async def observe(
         self,
         *,
+        session: str,
         pid: int | None = None,
         window_id: int | None = None,
         query: str | None = None,
@@ -366,7 +366,7 @@ class CuaDriver:
                     "max_elements": max_elements,
                     "query": query,
                     "since": since,
-                    "session": self._session_id,
+                    "session": session,
                 },
                 timeout=35.0,
             )
@@ -374,7 +374,7 @@ class CuaDriver:
             "get_desktop_state",
             {
                 "max_image_dimension": max_image_dimension,
-                "session": self._session_id,
+                "session": session,
             },
             timeout=35.0,
         )
@@ -382,6 +382,7 @@ class CuaDriver:
     async def click(
         self,
         *,
+        session: str,
         pid: int | None = None,
         window_id: int | None = None,
         element_token: str | None = None,
@@ -408,7 +409,7 @@ class CuaDriver:
                     "window_id": window_id,
                     "element_token": element_token,
                     "delivery_mode": delivery_mode,
-                    "session": self._session_id,
+                    "session": session,
                 },
             )
         if capture_id is None and button == "right" and scope == "window":
@@ -422,7 +423,7 @@ class CuaDriver:
                     "y": y,
                     "modifier": modifiers,
                     "delivery_mode": delivery_mode,
-                    "session": self._session_id,
+                    "session": session,
                 },
             )
         return await self._call_tool(
@@ -437,13 +438,14 @@ class CuaDriver:
                 "modifier": modifiers,
                 "delivery_mode": delivery_mode,
                 "capture_id": capture_id,
-                "session": self._session_id,
+                "session": session,
             },
         )
 
     async def type_text(
         self,
         *,
+        session: str,
         text: str,
         pid: int | None = None,
         window_id: int | None = None,
@@ -462,13 +464,14 @@ class CuaDriver:
                 "x": x,
                 "y": y,
                 "delivery_mode": delivery_mode,
-                "session": self._session_id,
+                "session": session,
             },
         )
 
     async def press_key(
         self,
         *,
+        session: str,
         key: str | None = None,
         keys: list[str] | None = None,
         modifiers: list[str] | None = None,
@@ -490,7 +493,7 @@ class CuaDriver:
                     "x": x,
                     "y": y,
                     "delivery_mode": delivery_mode,
-                    "session": self._session_id,
+                    "session": session,
                 },
             )
         resolved_key = key or (keys[0] if keys else "")
@@ -504,13 +507,14 @@ class CuaDriver:
                 "x": x,
                 "y": y,
                 "delivery_mode": delivery_mode,
-                "session": self._session_id,
+                "session": session,
             },
         )
 
     async def scroll(
         self,
         *,
+        session: str,
         direction: str,
         amount: int = 3,
         by: str = "line",
@@ -533,13 +537,14 @@ class CuaDriver:
                 "x": x,
                 "y": y,
                 "delivery_mode": delivery_mode,
-                "session": self._session_id,
+                "session": session,
             },
         )
 
     async def drag(
         self,
         *,
+        session: str,
         from_x: float,
         from_y: float,
         to_x: float,
@@ -560,13 +565,14 @@ class CuaDriver:
                 "button": button,
                 **_input_target(scope, pid, window_id),
                 "delivery_mode": delivery_mode,
-                "session": self._session_id,
+                "session": session,
             },
         )
 
     async def launch_app(
         self,
         *,
+        session: str,
         name: str | None = None,
         bundle_id: str | None = None,
     ) -> dict[str, Any]:
@@ -575,6 +581,6 @@ class CuaDriver:
             {
                 "name": name,
                 "bundle_id": bundle_id,
-                "session": self._session_id,
+                "session": session,
             },
         )

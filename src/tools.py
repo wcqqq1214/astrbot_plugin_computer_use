@@ -59,6 +59,15 @@ COMPUTER_USE_TOOL_NAMES = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class WindowSnapshot:
+    pid: int
+    window_id: int
+    app_name: str
+    query: str | None
+    max_elements: int
+
+
 @dataclass
 class DesktopToolState:
     """Shared runtime state injected into all Computer Use tools."""
@@ -71,7 +80,7 @@ class DesktopToolState:
     config_getter: Any
     context_getter: Any
     mode_setter: Callable[[str], str]
-    snapshots: dict[str, tuple[str, int, int, str]] = field(default_factory=dict)
+    snapshots: dict[tuple[str, str], WindowSnapshot] = field(default_factory=dict)
     last_captures: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def profile_for(self, event: AstrMessageEvent) -> ModelProfile:
@@ -102,27 +111,34 @@ class DesktopToolState:
     ) -> str | None:
         """Resolve the target from driver metadata before requesting consent."""
         if element_token:
-            snapshot = self.snapshots.get(element_token.partition(":")[0])
+            snapshot = self.snapshots.get((umo, element_token.partition(":")[0]))
             if not snapshot:
                 return None
-            owner_umo, owner_pid, owner_window, name = snapshot
-            if owner_umo != umo:
+            if pid not in (None, snapshot.pid) or window_id not in (
+                None,
+                snapshot.window_id,
+            ):
                 return None
-            if pid not in (None, owner_pid) or window_id not in (None, owner_window):
-                return None
-            return name
+            return snapshot.app_name
         if pid is not None:
-            result = await self.driver.list_windows(pid=pid, on_screen_only=False)
+            result = await self.driver.list_windows(
+                session=_driver_session(umo), pid=pid, on_screen_only=False
+            )
             for window in result["structured"]["windows"]:
                 if window["pid"] == pid and window_id in (None, window["window_id"]):
                     return window["app_name"]
             return None
         if bundle_id:
-            for app in await self.driver.list_apps():
+            for app in await self.driver.list_apps(session=_driver_session(umo)):
                 if app["bundle_id"] == bundle_id:
                     return app["name"]
             return None
         return app_name
+
+
+def _driver_session(umo: str) -> str:
+    """Keep snapshot history local to each chat without exposing its ID."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"astrbot:{umo}").hex
 
 
 def _to_json(data: Any) -> str:
@@ -470,7 +486,7 @@ class CuListWindowsTool(FunctionTool):
         actor = str(context.context.event.get_sender_id() or "unknown")
         try:
             resp = await self.state.driver.list_windows(
-                app=app, on_screen_only=on_screen_only
+                session=_driver_session(umo), app=app, on_screen_only=on_screen_only
             )
             windows = (resp.get("structured") or {}).get("windows") or []
             compact = [
@@ -809,8 +825,26 @@ class CuObserveTool(FunctionTool):
         actor = str(context.context.event.get_sender_id() or "unknown")
         started = time.monotonic()
 
+        # The driver resolves "latest" across sessions even with distinct session IDs.
+        if since == "latest":
+            since = next(
+                (
+                    sid
+                    for (owner, sid), snapshot in reversed(self.state.snapshots.items())
+                    if owner == umo
+                    and snapshot.pid == pid
+                    and snapshot.window_id == window_id
+                    and snapshot.query == query
+                    and snapshot.max_elements == max_elements
+                ),
+                None,
+            )
+        elif since and (umo, since) not in self.state.snapshots:
+            since = None
+
         try:
             resp = await self.state.driver.observe(
+                session=_driver_session(umo),
                 pid=pid,
                 window_id=window_id,
                 query=query,
@@ -822,14 +856,15 @@ class CuObserveTool(FunctionTool):
             )
             structured = dict(resp.get("structured") or {})
             for stale_id in structured.get("invalidated_snapshot_ids", []):
-                self.state.snapshots.pop(stale_id, None)
+                self.state.snapshots.pop((umo, stale_id), None)
             snapshot_id = structured.get("snapshot_id")
             if snapshot_id and include_tree and not is_desktop:
-                self.state.snapshots[snapshot_id] = (
-                    umo,
+                self.state.snapshots[umo, snapshot_id] = WindowSnapshot(
                     pid,
                     window_id,
                     structured.get("app_name") or target_label,
+                    query,
+                    max_elements,
                 )
 
             scaled: ScaledImage | None = None
@@ -1029,6 +1064,7 @@ class CuClickTool(FunctionTool):
                 y=y,
             )
             resp = await self.state.driver.click(
+                session=_driver_session(umo),
                 pid=pid,
                 window_id=window_id,
                 element_token=element_token,
@@ -1175,6 +1211,7 @@ class CuTypeTool(FunctionTool):
         umo = context.context.event.unified_msg_origin
         actor = str(context.context.event.get_sender_id() or "unknown")
         started = time.monotonic()
+        results: list[Any] = []
         try:
             mapped_x, mapped_y, _ = _resolve_mapped_xy(
                 self.state,
@@ -1185,9 +1222,9 @@ class CuTypeTool(FunctionTool):
                 x=x,
                 y=y,
             )
-            results: list[Any] = []
             if text is not None:
                 resp = await self.state.driver.type_text(
+                    session=_driver_session(umo),
                     text=text,
                     pid=pid,
                     window_id=window_id,
@@ -1200,6 +1237,7 @@ class CuTypeTool(FunctionTool):
                 results.append(resp.get("structured") or resp.get("text"))
             if key is not None or keys:
                 resp = await self.state.driver.press_key(
+                    session=_driver_session(umo),
                     key=key,
                     keys=keys,
                     modifiers=modifiers,
@@ -1212,21 +1250,15 @@ class CuTypeTool(FunctionTool):
                     scope=scope,
                 )
                 results.append(resp.get("structured") or resp.get("text"))
-            self.state.audit.record(
-                phase="submit",
-                umo=umo,
-                actor=actor,
-                tool=self.name,
-                app=target_label or "Desktop",
-                args_summary=args,
-                duration_ms=int((time.monotonic() - started) * 1000),
-                ok=True,
-            )
-            return _to_json({"ok": True, "results": results})
         except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
             err_msg = await _format_and_emit_driver_error(
                 self.state, context.context.event, exc
             )
+            if results:
+                err_msg = (
+                    "type_text completed, but press_key failed. "
+                    f"Check with cu_observe before retrying. {err_msg}"
+                )
             self.state.audit.record(
                 phase="error",
                 umo=umo,
@@ -1238,7 +1270,28 @@ class CuTypeTool(FunctionTool):
                 ok=False,
                 error=err_msg,
             )
+            if results:
+                return _to_json(
+                    {
+                        "ok": False,
+                        "results": results,
+                        "failed_step": "press_key",
+                        "error": err_msg,
+                    }
+                )
             return err_msg
+
+        self.state.audit.record(
+            phase="submit",
+            umo=umo,
+            actor=actor,
+            tool=self.name,
+            app=target_label or "Desktop",
+            args_summary=args,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            ok=True,
+        )
+        return _to_json({"ok": True, "results": results})
 
 
 @dataclass
@@ -1376,6 +1429,7 @@ class CuScrollDragTool(FunctionTool):
                     y=to_y,
                 )
                 resp = await self.state.driver.drag(
+                    session=_driver_session(umo),
                     from_x=float(sx or 0.0),
                     from_y=float(sy or 0.0),
                     to_x=float(ex or 0.0),
@@ -1396,6 +1450,7 @@ class CuScrollDragTool(FunctionTool):
                     y=y,
                 )
                 resp = await self.state.driver.scroll(
+                    session=_driver_session(umo),
                     direction=direction,
                     amount=amount,
                     by=by,
@@ -1512,7 +1567,7 @@ class CuWindowActionTool(FunctionTool):
                 return _to_json({"ok": True, "waited_ms": bounded})
 
             resp = await self.state.driver.launch_app(
-                name=app_name, bundle_id=bundle_id
+                session=_driver_session(umo), name=app_name, bundle_id=bundle_id
             )
             structured = resp.get("structured") or {}
             self.state.audit.record(

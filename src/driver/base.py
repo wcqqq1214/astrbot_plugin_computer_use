@@ -22,7 +22,7 @@ class DesktopDriver(Protocol):
         """Suspend desktop operations and close the transport."""
         ...
 
-    async def list_apps(self) -> list[dict[str, Any]]:
+    async def list_apps(self, *, session: str) -> list[dict[str, Any]]:
         """List installed applications and their bundle identifiers."""
         ...
 
@@ -41,6 +41,7 @@ class DesktopDriver(Protocol):
     async def list_windows(
         self,
         *,
+        session: str,
         app: str | None = None,
         pid: int | None = None,
         on_screen_only: bool = True,
@@ -51,6 +52,7 @@ class DesktopDriver(Protocol):
     async def observe(
         self,
         *,
+        session: str,
         pid: int | None = None,
         window_id: int | None = None,
         query: str | None = None,
@@ -66,6 +68,7 @@ class DesktopDriver(Protocol):
     async def click(
         self,
         *,
+        session: str,
         pid: int | None = None,
         window_id: int | None = None,
         element_token: str | None = None,
@@ -84,6 +87,7 @@ class DesktopDriver(Protocol):
     async def type_text(
         self,
         *,
+        session: str,
         text: str,
         pid: int | None = None,
         window_id: int | None = None,
@@ -99,6 +103,7 @@ class DesktopDriver(Protocol):
     async def press_key(
         self,
         *,
+        session: str,
         key: str | None = None,
         keys: list[str] | None = None,
         modifiers: list[str] | None = None,
@@ -116,6 +121,7 @@ class DesktopDriver(Protocol):
     async def scroll(
         self,
         *,
+        session: str,
         direction: str,
         amount: int = 3,
         by: str = "line",
@@ -133,6 +139,7 @@ class DesktopDriver(Protocol):
     async def drag(
         self,
         *,
+        session: str,
         from_x: float,
         from_y: float,
         to_x: float,
@@ -149,6 +156,7 @@ class DesktopDriver(Protocol):
     async def launch_app(
         self,
         *,
+        session: str,
         name: str | None = None,
         bundle_id: str | None = None,
     ) -> dict[str, Any]:

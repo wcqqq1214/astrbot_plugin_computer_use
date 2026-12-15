@@ -67,7 +67,6 @@ class CuaDriverTest(unittest.IsolatedAsyncioTestCase):
 
         driver = CuaDriver(
             command_getter=lambda: "/bin/sh",
-            session_id="test_sess",
             session_factory=factory,
         )
         try:
@@ -75,12 +74,18 @@ class CuaDriverTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(health["accessibility"])
             self.assertEqual(health["driver_version"], "0.73.7")
 
-            obs = await driver.observe(pid=42, window_id=99, max_image_dimension=1024)
+            obs = await driver.observe(
+                session="test_sess", pid=42, window_id=99, max_image_dimension=1024
+            )
             self.assertEqual(obs["structured"]["snapshot_id"], "s00000001")
             self.assertEqual(obs["images"][0]["mime_type"], "image/png")
 
-            await driver.click(element_token="s00000001:1", clicks=2)
-            await driver.click(pid=42, window_id=99, x=10, y=20, clicks=2)
+            await driver.click(
+                session="test_sess", element_token="s00000001:1", clicks=2
+            )
+            await driver.click(
+                session="test_sess", pid=42, window_id=99, x=10, y=20, clicks=2
+            )
             name, args = sessions[0].calls[-1]
             self.assertEqual(name, "click")
             self.assertEqual(args["count"], 2)
@@ -88,13 +93,17 @@ class CuaDriverTest(unittest.IsolatedAsyncioTestCase):
                 args["target"], {"kind": "window", "pid": 42, "window_id": 99}
             )
             self.assertTrue({"scope", "pid", "window_id"}.isdisjoint(args))
-            await driver.click(pid=42, window_id=99, x=10, y=20, button="right")
-            await driver.press_key(keys=["cmd", "c"], pid=42, window_id=99)
-            await driver.launch_app(name="Calculator")
+            await driver.click(
+                session="test_sess", pid=42, window_id=99, x=10, y=20, button="right"
+            )
+            await driver.press_key(
+                session="test_sess", keys=["cmd", "c"], pid=42, window_id=99
+            )
+            await driver.launch_app(session="test_sess", name="Calculator")
 
             # Simulate broken pipe recovery on next call
             sessions[0].fail_next = True
-            await driver.list_windows()
+            await driver.list_windows(session="test_sess")
             self.assertEqual(len(sessions), 2)
 
             recorded = [name for s in sessions for name, _ in s.calls]
@@ -107,7 +116,7 @@ class CuaDriverTest(unittest.IsolatedAsyncioTestCase):
 
             sessions[-1].fail_next = True
             with self.assertRaises(DriverError):
-                await driver.type_text(text="hello")
+                await driver.type_text(session="test_sess", text="hello")
             self.assertEqual(
                 sum(name == "type_text" for s in sessions for name, _ in s.calls), 1
             )
@@ -129,9 +138,9 @@ class CuaDriverTest(unittest.IsolatedAsyncioTestCase):
             yield Session()
 
         driver = CuaDriver(command_getter=lambda: "/bin/sh", session_factory=factory)
-        active = asyncio.create_task(driver.list_windows())
+        active = asyncio.create_task(driver.list_windows(session="test_sess"))
         await started.wait()
-        queued = asyncio.create_task(driver.click(x=1, y=2))
+        queued = asyncio.create_task(driver.click(session="test_sess", x=1, y=2))
         await asyncio.sleep(0)
         await driver.stop()
         results = await asyncio.gather(active, queued, return_exceptions=True)
