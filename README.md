@@ -29,6 +29,8 @@
 
 本插件将 [`cua-driver`](https://github.com/trycua/cua) 的跨平台桌面自动化能力通过 MCP（`stdio`）桥接到本地运行的 AstrBot，并与 AstrBot 自带的 `local` 运行时（Shell / Python / 文件读写）互补配合。**无需任何斜杠命令**，WebChat 管理员在配置中开启插件后即可直接用自然语言让模型查看并操控桌面，并可在 **审批模式** 与 **无审批模式（Full Access）** 之间自由切换。
 
+> **平台支持说明**：目前仅在 **macOS（Apple Silicon）** 上完成了实机测试。底层 `cua-driver` 亦支持 Windows 与 Linux，但本插件在这两个平台上尚未实机验证，欢迎反馈或提交 PR。
+
 ## 快速开始
 
 ### 1. 安装 `cua-driver`

@@ -29,6 +29,8 @@
 
 This plugin bridges [`cua-driver`](https://github.com/trycua/cua) into a locally running AstrBot instance over MCP (`stdio`), complementing AstrBot's built-in `local` runtime (shell, Python, and filesystem tools). **No slash commands are required**: once enabled, WebChat administrators can invoke desktop Computer Use directly in natural language and toggle between **Approval Mode** and **Full Access Mode**.
 
+> **Platform support note**: Currently tested on **macOS (Apple Silicon)** only. While `cua-driver` also supports Windows and Linux, this plugin has not yet been tested on those platforms; feedback and PRs are welcome.
+
 ## Quick start
 
 ### 1. Install `cua-driver`
