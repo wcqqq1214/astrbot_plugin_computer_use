@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from websockets.asyncio.client import ClientConnection, connect
@@ -78,33 +78,47 @@ class _Page:
             # Submit in place so Chrome preserves the form method and body.
             await self.call(
                 "Page.addScriptToEvaluateOnNewDocument",
-                worldName="computer-use",
-                source="""addEventListener("submit", event => {
-                    const button = event.submitter;
-                    const form = event.target;
-                    const target = button?.getAttribute("formtarget") ?? form.target;
-                    if (target.toLowerCase() === "_blank")
-                        (button ?? form).setAttribute(button ? "formtarget" : "target", "_self");
-                }, true);""",
+                source="""(() => {
+                    function submitHere(form, button) {
+                        const target = button?.getAttribute("formtarget") ?? form.target;
+                        if (target.toLowerCase() === "_blank")
+                            (button ?? form).setAttribute(button ? "formtarget" : "target", "_self");
+                    }
+                    addEventListener("submit", e => submitHere(e.target, e.submitter), true);
+                    // Direct submit() skips the submit event.
+                    const submit = HTMLFormElement.prototype.submit;
+                    HTMLFormElement.prototype.submit = function () {
+                        submitHere(this);
+                        return submit.call(this);
+                    };
+                })();""",
             )
         await self.call("Page.navigate", url=url, wait_for="Page.domContentEventFired")
         await self.call("Page.disable")
 
     async def screenshot(self) -> str:
         """Let delayed page scripts run, then return Chrome's base64 PNG."""
-        # Long-lived requests can pause Chrome's virtual clock indefinitely.
-        with suppress(TimeoutError):
-            async with asyncio.timeout(5):
-                for frame, budget in enumerate((1000, 4000)):
-                    if frame:
-                        # A paint triggers lazy loading without transferring a full preview.
-                        await self.call("Page.captureScreenshot", clip=_FIRST_PAINT)
+        policy = "pauseIfNetworkFetchesPending"
+        for frame, budget in enumerate((1000, 4000)):
+            if frame:
+                # A paint triggers lazy loading without transferring a full preview.
+                await self.call("Page.captureScreenshot", clip=_FIRST_PAINT)
+            try:
+                async with asyncio.timeout(5):
                     await self.call(
                         "Emulation.setVirtualTimePolicy",
-                        policy="pauseIfNetworkFetchesPending",
+                        policy=policy,
                         budget=budget,
                         wait_for="Emulation.virtualTimeBudgetExpired",
                     )
+            except TimeoutError:
+                # Resume the pending budget, then advance the remaining frames freely.
+                policy = "advance"
+                await self.call(
+                    "Emulation.setVirtualTimePolicy",
+                    policy=policy,
+                    wait_for="Emulation.virtualTimeBudgetExpired",
+                )
         return (await self.call("Page.captureScreenshot", format="png"))["data"]
 
 

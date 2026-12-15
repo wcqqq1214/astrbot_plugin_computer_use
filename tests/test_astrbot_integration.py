@@ -63,13 +63,20 @@ async def _browser_site():
             await release_image.wait()
             writer.close()
             return
-        elif path == b"/post":
+        elif path in (b"/post", b"/script"):
+            submit = (
+                b"type=button onclick='this.form.submit()'"
+                if path == b"/script"
+                else b"type=submit"
+            )
             body = (
                 b"<form action=/result method=post target=_blank>"
                 b"<input name=q value=Tokyo type=hidden>"
-                b"<button style='width:200px;height:100px'>Go</button></form>"
-                b"<img src=/stall>"
+                b"<button %s style='width:200px;height:100px'>Go</button></form>"
+                % submit
             )
+            if path == b"/post":
+                body += b"<img src=/stall><script>setTimeout(() => document.body.style.background = 'lime', 1600)</script>"
         elif path == b"/result":
             visits.append((request.split()[0], request.split(b"\r\n\r\n")[1]))
             body = b"Done"
@@ -670,11 +677,17 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await image.convert_to_base64(), page.content[1].data)
         self.assertEqual(driver.page_urls, [url, other_url])
         self.assertEqual(driver.snapshot_id, 1)
+        self.assertNotIn("page_id", json.loads(delivered.content[0].text))
+        reopened = await observe.call(self.run_ctx, url=url)
+        self.assertNotEqual(
+            json.loads(reopened.content[0].text)["page_id"],
+            json.loads(page.content[0].text)["page_id"],
+        )
 
         self.plugin.config["blocked_apps"] = ["Google Chrome"]
         blocked = await observe.call(self.run_ctx, url=url, send_to_chat=True)
         self.assertTrue(blocked.startswith("error:"))
-        self.assertEqual(driver.page_urls, [url, other_url])
+        self.assertEqual(driver.page_urls, [url, other_url, url])
 
     async def test_delivered_page_is_reused_only_until_the_next_message(self) -> None:
         driver = _StubDriver()
@@ -720,14 +733,23 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
         Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"
     )
     async def test_slow_image_does_not_block_capture_or_new_tab_post(self) -> None:
-        async with _browser_site() as (origin, visits):
-            observe = self.tools["cu_observe"]
-            async with asyncio.timeout(10):
-                preview = await observe.call(self.run_ctx, url=origin + "/post")
-            page_id = json.loads(preview.content[0].text)["page_id"]
-            await self.tools["cu_click"].call(self.run_ctx, page_id=page_id, x=50, y=40)
-            await observe.call(self.run_ctx, page_id=page_id)
-            self.assertEqual(visits, [(b"POST", b"q=Tokyo")])
+        observe = self.tools["cu_observe"]
+        for path in ("/post", "/script"):
+            with self.subTest(path=path):
+                async with _browser_site() as (origin, visits):
+                    async with asyncio.timeout(10):
+                        preview = await observe.call(self.run_ctx, url=origin + path)
+                    if path == "/post":
+                        data = base64.b64decode(preview.content[1].data)
+                        with Image.open(io.BytesIO(data)) as img:
+                            red, green, _ = img.convert("RGB").getpixel((400, 200))
+                            self.assertGreater(green, red)
+                    page_id = json.loads(preview.content[0].text)["page_id"]
+                    await self.tools["cu_click"].call(
+                        self.run_ctx, page_id=page_id, x=50, y=40
+                    )
+                    await observe.call(self.run_ctx, page_id=page_id)
+                    self.assertEqual(visits, [(b"POST", b"q=Tokyo")])
 
     @unittest.skipUnless(
         Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"

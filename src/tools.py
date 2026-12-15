@@ -956,11 +956,18 @@ class CuObserveTool(FunctionTool):
                 return "error: Use either a URL or a page_id."
             pages = event.get_extra(_PAGE_CAPTURES_KEY) or _PageCaptures()
             screenshot = pages.images.get(page_key)
-            if screenshot and (
-                send_to_chat or screenshot.sent or screenshot.image is None
-            ):
-                scaled = screenshot.image
-                page_id = screenshot.page_id
+            if screenshot:
+                active = self.state.last_captures.get(
+                    f"{event.unified_msg_origin}:web", {}
+                )
+                if screenshot.page_id and screenshot.page_id != active.get("page_id"):
+                    # A closed page can still supply an image, never an input target.
+                    if send_to_chat and screenshot.image:
+                        scaled = screenshot.image
+                        page_id = None
+                elif send_to_chat or screenshot.sent or screenshot.image is None:
+                    scaled = screenshot.image
+                    page_id = screenshot.page_id
         else:
             if (pid is None) != (window_id is None):
                 return "error: A window observation requires both pid and window_id."
