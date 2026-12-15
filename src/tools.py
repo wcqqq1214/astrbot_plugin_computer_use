@@ -77,6 +77,7 @@ class _WebScreenshot:
     preview: ScaledImage | None
     page_id: str | None
     delivered: ScaledImage | None = None
+    needs_refresh: bool = False
 
 
 @dataclass(repr=False)
@@ -544,7 +545,8 @@ async def _web_input(
         )
         pages = event.get_extra(_PAGE_CAPTURES_KEY)
         if pages and (shot := pages.images.get(("managed", page_id))):
-            shot.preview = shot.delivered = None
+            shot.preview = None
+            shot.needs_refresh = True
     except DriverError as exc:
         err = await _format_and_emit_driver_error(state, event, exc)
     state.audit.record(
@@ -965,6 +967,8 @@ class CuObserveTool(FunctionTool):
                         scaled = screenshot.preview or screenshot.delivered
                         if scaled:
                             page_id = None
+                elif screenshot.needs_refresh:
+                    page_id = screenshot.page_id
                 elif send_to_chat or (url and screenshot.preview is None):
                     scaled = screenshot.preview
                     if url:
@@ -1111,6 +1115,7 @@ class CuObserveTool(FunctionTool):
                 if web:
                     if screenshot and page_id == screenshot.page_id:
                         screenshot.preview = scaled
+                        screenshot.needs_refresh = False
                     else:
                         screenshot = _WebScreenshot(scaled, page_id)
                         pages.images[page_key] = screenshot

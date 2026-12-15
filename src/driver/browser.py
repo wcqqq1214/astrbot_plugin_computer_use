@@ -307,9 +307,9 @@ class WebBrowser:
             session: Chat whose managed page should run timers.
             wait_ms: Requested wait in milliseconds.
         """
-        async with self._operation():
-            page = self._pages.get(session)
-            if page:
+        page = self._pages.get(session)
+        if page:
+            async with self._operation():
                 await page.advance(wait_ms)
 
     async def observe(self, session: str, page_id: str) -> str:

@@ -41,7 +41,7 @@ from astrbot_plugin_computer_use.src.tools import COMPUTER_USE_TOOL_NAMES
 
 
 @asynccontextmanager
-async def _browser_site():
+async def _browser_site(stall_started: asyncio.Event | None = None):
     """Provide an isolated sign-in, delayed content, and a new-tab search form."""
     visits = []
     release_image = asyncio.Event()
@@ -70,6 +70,8 @@ async def _browser_site():
             await asyncio.sleep(0.3)
             body = b"OK"
         elif path == b"/stall":
+            if stall_started:
+                stall_started.set()
             await release_image.wait()
             writer.close()
             return
@@ -746,6 +748,38 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
                 await self.event.sent[1].chain[0].convert_to_base64(),
                 updated.content[1].data,
             )
+
+            await self.tools["cu_scroll_drag"].call(
+                self.run_ctx, page_id=page_id, by="page", amount=1
+            )
+            await observe.call(self.run_ctx, page_id=page_id, send_to_chat=True)
+            self.assertEqual(len(self.event.sent), 2)
+
+    @unittest.skipUnless(
+        Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"
+    )
+    async def test_wait_without_a_page_does_not_queue_behind_another_chat(self) -> None:
+        other = ContextWrapper(
+            context=AstrAgentContext(
+                context=self.ctx, event=_DummyEvent(session_id="other")
+            )
+        )
+        loading = asyncio.Event()
+        async with (
+            _browser_site(loading) as (origin, _),
+            asyncio.timeout(10),
+            asyncio.TaskGroup() as group,
+        ):
+            capture = group.create_task(
+                self.tools["cu_observe"].call(self.run_ctx, url=origin + "/post")
+            )
+            await loading.wait()
+            result = await self.tools["cu_window_action"].call(
+                other, action="wait", wait_ms=200
+            )
+            self.assertTrue(json.loads(result)["ok"])
+            self.assertFalse(capture.done())
+            capture.cancel()
 
     @unittest.skipUnless(
         Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"
