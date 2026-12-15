@@ -8,9 +8,24 @@
     "control": {
       "title": "桌面控制",
       "description": "切换审批模式与无审批模式（Full Access），查看驱动状态与审计记录。"
+    },
+    "error_card": {
+      "title": "桌面控制配置提示",
+      "description": "当插件未开启、账号未加入管理员或驱动未就绪时展示修复步骤。"
     }
   },
+  "error_card": {
+    "title": "本地桌面控制尚未完成配置",
+    "summary": "请先在 AstrBot WebUI 中完成以下步骤后再试：",
+    "details_label": "详细信息"
+  },
   "control": {
+    "setup_title": "使用桌面控制前需先完成以下配置",
+    "setup_summary": "当前环境缺少必要配置，请在 WebUI 中按顺序开启后重试：",
+    "issue_admin": "在「配置 → 访问控制 → 管理员 ID（admins_id）」中添加当前用户 \"{user}\" 并保存。",
+    "issue_enabled": "在「插件 → 本地桌面控制 → 配置」中开启 `enabled` 总开关并保存。",
+    "issue_driver": "在本机安装 cua-driver，或在插件配置中填写 `cua_driver_command` 路径。",
+    "issue_permissions": "在系统设置 → 隐私与安全性中为 Cua Driver 开启「辅助功能」和「屏幕录制」权限。",
     "mode_heading": "桌面权限模式",
     "mode_sub": "审批模式按应用弹窗放权；无审批模式（Full Access）跳过弹窗直接执行。",
     "mode_approval": "审批模式",
@@ -22,6 +37,7 @@
     "audit_empty": "暂无审计记录。",
     "refresh": "刷新",
     "stop": "紧急停止",
+    "stat_admin": "WebChat 身份",
     "stat_enabled": "总开关",
     "stat_driver": "cua-driver",
     "stat_ax": "辅助功能",

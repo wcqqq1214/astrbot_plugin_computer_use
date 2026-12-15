@@ -24,6 +24,17 @@ def _unauthorized_error() -> str | None:
     return None
 
 
+def _resolve_admins(context: Context) -> list[str]:
+    try:
+        cfg = context.get_config()
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return []
+    raw_admins = cfg.get("admins_id", []) if hasattr(cfg, "get") else []
+    if not isinstance(raw_admins, list):
+        return []
+    return [str(item).strip() for item in raw_admins if str(item).strip()]
+
+
 def register_routes(
     context: Context,
     *,
@@ -45,10 +56,36 @@ def register_routes(
             driver_health = await driver.health_check()
         except (DriverError, OSError, RuntimeError, ValueError) as exc:
             driver_health = {"installed": True, "overall": "error", "error": str(exc)}
+        username = str(request.username or "")
+        is_admin = username in _resolve_admins(context)
+        driver_installed = bool(driver_health.get("installed"))
+        permissions_ok = (
+            driver_installed
+            and driver_health.get("accessibility") is not False
+            and driver_health.get("screen_recording") is not False
+        )
+        issues: list[str] = []
+        if not is_admin:
+            issues.append("admin_only")
+        if not policy.enabled:
+            issues.append("plugin_disabled")
+        if not driver_installed:
+            issues.append("driver_missing")
+        elif not permissions_ok:
+            issues.append("permissions_missing")
         return json_response(
             {
                 "status": "ok",
                 "policy": policy.status_snapshot(),
+                "setup": {
+                    "username": username,
+                    "is_admin": is_admin,
+                    "enabled": policy.enabled,
+                    "driver_installed": driver_installed,
+                    "permissions_ok": permissions_ok,
+                    "ready": not issues,
+                    "issues": issues,
+                },
                 "pending_approvals": approval.pending_count,
                 "driver": driver_health,
                 "recent_audit": audit.recent(20),

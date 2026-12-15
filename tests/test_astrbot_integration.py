@@ -190,6 +190,7 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
         by_name = {spec.name: spec for spec in specs}
         self.assertEqual(by_name["control"].target, "plugin_page")
         self.assertEqual(by_name["approval_card"].target, "chat_message")
+        self.assertEqual(by_name["error_card"].target, "chat_message")
         self.assertEqual(
             by_name["approval_card"].actions,
             ["approve_once", "approve_app", "deny"],
@@ -268,7 +269,7 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                     },
                 )
 
-                # 2. Non-webchat / non-admin strips tools in on_llm_request
+                # 2. Non-webchat strips all tools; WebChat member keeps cu_control with setup hint
                 toolset = ToolSet()
                 for t in ctx._tool_mgr.func_list:
                     toolset.add_tool(t)
@@ -283,7 +284,13 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 await plugin.filter_tools_and_inject_prompt(
                     _DummyEvent(platform_name="webchat", role="member"), member_req
                 )
-                self.assertTrue(member_req.func_tool.empty())
+                self.assertEqual(
+                    [t.name for t in member_req.func_tool.func_list],
+                    ["cu_control"],
+                )
+                self.assertIn(
+                    "<local_computer_use_unavailable>", member_req.system_prompt
+                )
 
                 # 3. WebChat admin gets tools & prompt immediately without any slash command
                 web_event = _DummyEvent(platform_name="webchat", role="admin")
@@ -367,5 +374,54 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertTrue(stop_res["ok"])
                 self.assertTrue(stub_driver.closed)
+            finally:
+                await plugin.terminate()
+
+    async def test_webchat_setup_error_card_emitted_when_prerequisites_missing(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = _DummyContext(Path(tmp))
+            schema = json.loads(
+                (PLUGIN_ROOT / "_conf_schema.json").read_text(encoding="utf-8")
+            )
+            cfg = AstrBotConfig(
+                config_path=str(Path(tmp) / "plugin_config.json"),
+                schema=schema,
+            )
+            cfg.update({"enabled": False, "permission_mode": "approval"})
+            plugin = ComputerUsePlugin(ctx, cfg)
+            emitted_cards: list[tuple[str, object]] = []
+
+            async def fake_emit(event, module_name, view_result):
+                _ = event
+                emitted_cards.append((module_name, view_result))
+
+            plugin.approval._emit_view_fn = fake_emit
+            try:
+                member_event = _DummyEvent(
+                    platform_name="webchat", role="member", sender_id="astrbot"
+                )
+                run_ctx = ContextWrapper(
+                    context=AstrAgentContext(context=ctx, event=member_event)
+                )
+                control_tool = next(t for t in plugin._tools if t.name == "cu_control")
+
+                status_out = str(await control_tool.call(run_ctx, action="status"))
+                self.assertTrue(status_out.startswith("error:"))
+                self.assertEqual(len(emitted_cards), 1)
+                card = emitted_cards[0][1]
+                self.assertEqual(card.name, "error_card")  # type: ignore[attr-defined]
+                steps_joined = "\n".join(card.data["steps"])  # type: ignore[attr-defined]
+                self.assertIn("astrbot", steps_joined)
+                self.assertIn("enabled", steps_joined)
+
+                deny_mode = str(
+                    await control_tool.call(
+                        run_ctx, action="set_mode", mode="full_access"
+                    )
+                )
+                self.assertTrue(deny_mode.startswith("error:"))
+                self.assertEqual(cfg["permission_mode"], "approval")
             finally:
                 await plugin.terminate()

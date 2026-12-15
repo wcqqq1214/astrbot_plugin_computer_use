@@ -116,13 +116,44 @@ class ComputerUsePlugin(Star):
     async def filter_tools_and_inject_prompt(
         self, event: AstrMessageEvent, request: ProviderRequest
     ) -> None:
-        """Expose Computer Use tools directly to WebChat admins and strip elsewhere."""
-        eligible = self._is_turn_eligible(event)
-        if not eligible:
+        """Expose Computer Use tools directly to WebChat admins and guide setup on WebChat."""
+        self._sync_policy()
+        platform_name = event.get_platform_name()
+        is_admin = getattr(event, "role", "member") == "admin"
+        gate = self.policy.check_gate(platform_name=platform_name, is_admin=is_admin)
+
+        if platform_name != "webchat":
             if request.func_tool:
                 request.func_tool = copy(request.func_tool)
                 for tool_name in COMPUTER_USE_TOOL_NAMES:
                     request.func_tool.remove_tool(tool_name)
+            return
+
+        if not gate.allowed:
+            if request.func_tool:
+                request.func_tool = copy(request.func_tool)
+                for tool_name in COMPUTER_USE_TOOL_NAMES - {"cu_control"}:
+                    request.func_tool.remove_tool(tool_name)
+            reasons: list[str] = []
+            if not is_admin:
+                sender = str(event.get_sender_id() or "astrbot")
+                reasons.append(
+                    f"WebChat user `{sender}` is not in `admins_id` (current role is `member`)"
+                )
+            if not self.policy.enabled:
+                reasons.append("plugin config `enabled` is `false`")
+            reason_summary = "; ".join(reasons) or str(gate.reason_key or "not_ready")
+            request.system_prompt = (
+                (request.system_prompt or "")
+                + "\n<local_computer_use_unavailable>\n"
+                + f"Local desktop Computer Use is not ready yet: {reason_summary}.\n"
+                + "ONLY when the user asks to view, open, click, or control their local desktop/apps "
+                "(Computer Use), call `cu_control(action='status')` so the WebChat setup card is displayed, "
+                "then explain the exact missing steps in your reply. Do NOT fall back to `astrbot_execute_shell` "
+                "or `astrbot_execute_python` to work around desktop GUI control. "
+                "If the user is not asking for desktop control, ignore this notice and answer normally.\n"
+                + "</local_computer_use_unavailable>\n"
+            )
             return
 
         profile, coord_mode = resolve_profile(

@@ -46,10 +46,11 @@ On macOS, run `cua-driver permissions grant` and enable **Accessibility** and **
 
 ### 2. Configure AstrBot and the plugin
 
-1. Install and enable this plugin, then turn on `enabled` in plugin settings (disabled by default).
-2. Select a vision + tool-calling model in AstrBot (`deepseek-flash` / `DeepSeek-V4.1-Flash` recommended first). If `modalities` is configured on the provider, make sure `image` is included.
-3. Optionally set `computer_use_runtime` to `local` in AstrBot settings if you also want local shell and file tools.
-4. Open **WebChat** as an administrator and ask the agent in plain language to perform desktop tasks.
+1. **Add your WebChat username as an administrator**: AstrBot treats sessions (including WebChat) as `member` unless the sender ID is listed in `admins_id`. Open AstrBot WebUI → **Config → Access Control → Administrators (`admins_id`)**, add your WebChat username (default: `astrbot`), and save.
+2. **Turn on the plugin master switch**: Open **Plugins → Local Desktop Computer Use (`astrbot_plugin_computer_use`) → Config**, enable `enabled` (off by default), and save.
+3. **Select a vision + tool-calling model**: Choose a multimodal tool-calling model in AstrBot (`deepseek-flash` / `DeepSeek-V4.1-Flash` recommended first). If `modalities` is configured on the provider, make sure `image` is included.
+4. **Verify readiness and mode**: Open **Plugin Views → control** on the plugin detail page — the setup card at the top checks admin status, `enabled`, `cua-driver`, and OS permissions automatically. Once ready, open **WebChat** and send desktop tasks directly in natural language.
+   > Optionally set `computer_use_runtime` to `local` in AstrBot settings if you also want local shell and file tools.
 
 ## Permission modes and switching
 
@@ -98,6 +99,13 @@ The plugin exposes 7 focused tools (`cu_control`, `cu_list_windows`, `cu_observe
 * **Extensible profiles**: Switch `model_profile` (e.g. `gemini` defaults to `normalized_1000` 0–1000 grids; `claude` / `generic` use `image_pixels`) or add new profiles in `src/model_profile.py` without changing the driver or security layer.
 
 ## FAQ
+
+### Agent replies "current role is member" / Shell or Python is disabled instead of using Computer Use?
+
+This happens when your WebChat username (e.g. `astrbot`) is not listed in `admins_id` or `enabled` is still `false`, so the 6 desktop action tools stay hidden:
+
+1. Whenever prerequisites are missing on WebChat, asking for a desktop task triggers an inline **`error_card` setup guide**, and **Plugin Views → control** displays a setup checklist card at the top.
+2. Add your WebChat username (`astrbot` by default) under **Config → Access Control → Administrators (`admins_id`)**, enable `enabled` in plugin settings, and retry.
 
 ### `cua-driver` not found?
 

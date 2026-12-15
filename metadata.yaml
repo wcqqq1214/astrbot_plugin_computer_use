@@ -27,3 +27,8 @@ views:
       - approve_once
       - approve_app
       - deny
+  - name: error_card
+    target: chat_message
+    title: Computer Use Setup
+    description: Displays missing prerequisites or driver errors with fix steps.
+    version: 1

@@ -68,6 +68,36 @@
     border-color: #d97706;
     background: rgba(217, 119, 6, 0.1);
   }
+  .setup-card {
+    border-color: rgba(217, 119, 6, 0.45);
+    background: rgba(217, 119, 6, 0.08);
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+  }
+  .setup-card.is-error {
+    border-color: rgba(244, 67, 54, 0.4);
+    background: rgba(244, 67, 54, 0.08);
+  }
+  .setup-icon {
+    flex-shrink: 0;
+    margin-top: 2px;
+    color: #d97706;
+  }
+  .setup-card.is-error .setup-icon {
+    color: var(--astrbot-color-error, #f44336);
+  }
+  .setup-body {
+    flex: 1;
+    min-width: 0;
+  }
+  .setup-steps {
+    margin: 8px 0 0;
+    padding-left: 18px;
+    display: grid;
+    gap: 4px;
+    font-size: 13px;
+  }
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -111,6 +141,19 @@
     </div>
   </div>
 
+  <div class="card setup-card" id="setup-card" hidden role="status">
+    <svg class="setup-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="10"></circle>
+      <line x1="12" y1="8" x2="12" y2="12"></line>
+      <line x1="12" y1="16" x2="12.01" y2="16"></line>
+    </svg>
+    <div class="setup-body">
+      <h2 id="setup-title">Setup Required</h2>
+      <div class="muted" id="setup-summary">Complete the steps below before using desktop control in WebChat:</div>
+      <ol class="setup-steps" id="setup-steps"></ol>
+    </div>
+  </div>
+
   <div class="card">
     <div class="row">
       <div>
@@ -144,6 +187,10 @@
   const btnApproval = document.getElementById("btn-approval");
   const btnFull = document.getElementById("btn-full");
   const modeBanner = document.getElementById("mode-banner");
+  const setupCard = document.getElementById("setup-card");
+  const setupTitle = document.getElementById("setup-title");
+  const setupSummary = document.getElementById("setup-summary");
+  const setupSteps = document.getElementById("setup-steps");
   const statusGrid = document.getElementById("status-grid");
   const auditList = document.getElementById("audit-list");
 
@@ -163,8 +210,35 @@
   function renderStatus(data) {
     const policy = data?.policy || {};
     const driver = data?.driver || {};
+    const setup = data?.setup || {};
     const mode = policy.permission_mode || "approval";
     const isFull = mode === "full_access";
+
+    const issues = Array.isArray(setup.issues) ? setup.issues : [];
+    setupSteps.innerHTML = "";
+    if (issues.length) {
+      const hasError = issues.includes("driver_missing") || issues.includes("permissions_missing");
+      setupCard.className = hasError ? "card setup-card is-error" : "card setup-card";
+      setupTitle.textContent = bridge.t("control.setup_title", "Setup Required Before Using Computer Use");
+      setupSummary.textContent = bridge.t("control.setup_summary", "Complete the items below before sending desktop tasks in WebChat:");
+      const user = setup.username || "astrbot";
+      const issueTextMap = {
+        admin_only: bridge
+          .t("control.issue_admin", `Add "${user}" under Config → Access Control → Administrators (admins_id) and save.`)
+          .replace("{user}", user),
+        plugin_disabled: bridge.t("control.issue_enabled", "Turn on enabled under Plugins → Local Desktop Computer Use → Config and save."),
+        driver_missing: bridge.t("control.issue_driver", "Install cua-driver on the host or set cua_driver_command in plugin config."),
+        permissions_missing: bridge.t("control.issue_permissions", "Grant Accessibility and Screen Recording permissions to Cua Driver in System Settings."),
+      };
+      for (const code of issues) {
+        const li = document.createElement("li");
+        li.textContent = issueTextMap[code] || code;
+        setupSteps.append(li);
+      }
+      setupCard.hidden = false;
+    } else {
+      setupCard.hidden = true;
+    }
 
     btnApproval.className = !isFull ? "active" : "";
     btnFull.className = isFull ? "active warn" : "";
@@ -173,7 +247,9 @@
       ? bridge.t("control.banner_full", "Full Access active: AI desktop actions run without per-app approval cards (blocked_apps and WebChat/admin gates still apply).")
       : bridge.t("control.banner_approval", "Approval Mode active: WebChat prompts an interactive confirmation card before touching an untrusted app.");
 
+    const adminRoleLabel = `${setup.username || "-"} (${setup.is_admin ? "admin" : "member"})`;
     const stats = [
+      [bridge.t("control.stat_admin", "WebChat Role"), adminRoleLabel],
       [bridge.t("control.stat_enabled", "Master Switch"), String(Boolean(policy.enabled))],
       [bridge.t("control.stat_driver", "cua-driver"), driver.installed ? `${driver.driver_version || "installed"} (${driver.overall || "ok"})` : "missing"],
       [bridge.t("control.stat_ax", "Accessibility"), String(Boolean(driver.accessibility))],

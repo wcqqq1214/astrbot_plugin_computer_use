@@ -110,6 +110,34 @@ def _save_temp_image(raw_b64: str, mime_type: str, umo: str) -> str:
     return str(path)
 
 
+async def _emit_gate_error_card(
+    state: DesktopToolState,
+    event: Any,
+    *,
+    lang: str,
+    is_admin: bool,
+    actor: str,
+) -> str:
+    steps: list[str] = []
+    if not is_admin:
+        steps.append(t("step_add_admin", lang=lang, user=actor or "astrbot"))
+    if not state.policy.enabled:
+        steps.append(t("step_enable_plugin", lang=lang))
+    title = t("setup_card_title", lang=lang)
+    summary = t("setup_card_summary", lang=lang)
+    await state.approval.emit_error_card(
+        event=event,
+        module_name=state.module_name,
+        title=title,
+        summary=summary,
+        steps=steps,
+        severity="warning",
+        reason_code="setup_required",
+    )
+    numbered = "; ".join(f"{idx}. {step}" for idx, step in enumerate(steps, start=1))
+    return f"{summary} {numbered}".strip()
+
+
 async def _preflight_and_authorize(
     state: DesktopToolState,
     context: ContextWrapper[AstrAgentContext],
@@ -143,7 +171,16 @@ async def _preflight_and_authorize(
         is_admin=is_admin,
     )
     if not gate.allowed:
-        err = t(gate.reason_key or "admin_only", lang=lang)
+        if platform_name == "webchat":
+            err = await _emit_gate_error_card(
+                state,
+                event,
+                lang=lang,
+                is_admin=is_admin,
+                actor=actor,
+            )
+        else:
+            err = t(gate.reason_key or "admin_only", lang=lang)
         state.audit.record(
             phase="denied",
             umo=umo,
@@ -262,13 +299,45 @@ async def _preflight_and_authorize(
     return target_label, None
 
 
-def _format_driver_error(state: DesktopToolState, exc: Exception) -> str:
+async def _format_and_emit_driver_error(
+    state: DesktopToolState,
+    event: Any,
+    exc: Exception,
+) -> str:
     cfg = state.config_getter()
-    lang = "zh-CN" if cfg.get("chat_language") != "en-US" else "en-US"
+    lang = await resolve_language(
+        state.context_getter(),
+        getattr(event, "unified_msg_origin", None),
+        str(cfg.get("chat_language", "auto")),
+    )
     if isinstance(exc, DriverError):
         if exc.code == "driver_missing":
+            step = t("step_install_driver", lang=lang)
+            if event.get_platform_name() == "webchat":
+                await state.approval.emit_error_card(
+                    event=event,
+                    module_name=state.module_name,
+                    title=t("error_card_title", lang=lang),
+                    summary=t("driver_missing", lang=lang),
+                    steps=[step],
+                    severity="error",
+                    reason_code="driver_missing",
+                    details=str(exc),
+                )
             return f"error: {t('driver_missing', lang=lang)}"
         if exc.code == "permissions_missing":
+            step = t("step_grant_permissions", lang=lang)
+            if event.get_platform_name() == "webchat":
+                await state.approval.emit_error_card(
+                    event=event,
+                    module_name=state.module_name,
+                    title=t("error_card_title", lang=lang),
+                    summary=t("permissions_missing", lang=lang, detail=str(exc)),
+                    steps=[step],
+                    severity="error",
+                    reason_code="permissions_missing",
+                    details=str(exc),
+                )
             return f"error: {t('permissions_missing', lang=lang, detail=str(exc))}"
     return f"error: {exc}"
 
@@ -379,7 +448,9 @@ class CuListWindowsTool(FunctionTool):
             return _to_json({"ok": True, "count": len(compact), "windows": compact})
         except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
             logger.warning("cu_list_windows failed: %s", exc)
-            err_msg = _format_driver_error(self.state, exc)
+            err_msg = await _format_and_emit_driver_error(
+                self.state, context.context.event, exc
+            )
             self.state.audit.record(
                 phase="error",
                 umo=umo,
@@ -778,7 +849,9 @@ class CuObserveTool(FunctionTool):
             return mcp.types.CallToolResult(content=content)
         except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
             logger.warning("cu_observe failed: %s", exc)
-            err_msg = _format_driver_error(self.state, exc)
+            err_msg = await _format_and_emit_driver_error(
+                self.state, context.context.event, exc
+            )
             self.state.audit.record(
                 phase="error",
                 umo=umo,
@@ -932,7 +1005,9 @@ class CuClickTool(FunctionTool):
                 }
             )
         except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
-            err_msg = _format_driver_error(self.state, exc)
+            err_msg = await _format_and_emit_driver_error(
+                self.state, context.context.event, exc
+            )
             self.state.audit.record(
                 phase="error",
                 umo=umo,
@@ -1099,7 +1174,9 @@ class CuTypeTool(FunctionTool):
             )
             return _to_json({"ok": True, "results": results})
         except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
-            err_msg = _format_driver_error(self.state, exc)
+            err_msg = await _format_and_emit_driver_error(
+                self.state, context.context.event, exc
+            )
             self.state.audit.record(
                 phase="error",
                 umo=umo,
@@ -1285,7 +1362,9 @@ class CuScrollDragTool(FunctionTool):
                 {"ok": True, "result": resp.get("structured") or resp.get("text")}
             )
         except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
-            err_msg = _format_driver_error(self.state, exc)
+            err_msg = await _format_and_emit_driver_error(
+                self.state, context.context.event, exc
+            )
             self.state.audit.record(
                 phase="error",
                 umo=umo,
@@ -1391,7 +1470,9 @@ class CuWindowActionTool(FunctionTool):
             )
             return _to_json({"ok": True, "result": structured or resp.get("text")})
         except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
-            err_msg = _format_driver_error(self.state, exc)
+            err_msg = await _format_and_emit_driver_error(
+                self.state, context.context.event, exc
+            )
             self.state.audit.record(
                 phase="error",
                 umo=umo,

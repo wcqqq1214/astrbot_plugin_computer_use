@@ -108,6 +108,45 @@ class ApprovalManager:
         finally:
             self._pending.pop(approval_id, None)
 
+    async def emit_error_card(
+        self,
+        *,
+        event: Any,
+        module_name: str,
+        title: str,
+        summary: str,
+        steps: list[str],
+        severity: Literal["warning", "error"] = "warning",
+        reason_code: str = "setup_required",
+        details: str | None = None,
+    ) -> None:
+        """Emit a non-blocking setup or driver error card into WebChat."""
+        from astrbot.api import logger
+        from astrbot.api.interactive_ui import ViewResult
+
+        numbered = "\n".join(
+            f"{idx}. {step}" for idx, step in enumerate(steps, start=1)
+        )
+        fallback_text = "\n".join(part for part in (title, summary, numbered) if part)
+        card_data: dict[str, Any] = {
+            "severity": severity,
+            "reason_code": reason_code,
+            "title": title,
+            "summary": summary,
+            "steps": list(steps),
+            "details": details or "",
+        }
+        view_result = ViewResult(
+            name="error_card",
+            title=title,
+            text=fallback_text,
+            data=card_data,
+        )
+        try:
+            await self._emit(event, module_name, view_result)
+        except (RuntimeError, ValueError, KeyError, AttributeError, OSError) as exc:
+            logger.debug("Skipping error_card emission: %s", exc)
+
     def resolve(
         self,
         *,

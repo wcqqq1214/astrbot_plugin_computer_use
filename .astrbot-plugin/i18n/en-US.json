@@ -8,9 +8,24 @@
     "control": {
       "title": "Desktop Control",
       "description": "Switch between Approval Mode and Full Access mode, inspect driver status, and view audit logs."
+    },
+    "error_card": {
+      "title": "Computer Use Setup",
+      "description": "Displays missing prerequisites or driver errors with fix steps."
     }
   },
+  "error_card": {
+    "title": "Desktop Computer Use Needs Setup",
+    "summary": "Complete the steps below in AstrBot WebUI and try again:",
+    "details_label": "Details"
+  },
   "control": {
+    "setup_title": "Setup Required Before Using Computer Use",
+    "setup_summary": "Complete the items below before sending desktop tasks in WebChat:",
+    "issue_admin": "Add \"{user}\" under Config → Access Control → Administrators (admins_id) and save.",
+    "issue_enabled": "Turn on `enabled` under Plugins → Local Desktop Computer Use → Config and save.",
+    "issue_driver": "Install cua-driver on the host or set `cua_driver_command` in plugin config.",
+    "issue_permissions": "Grant Accessibility and Screen Recording permissions to Cua Driver in System Settings.",
     "mode_heading": "Permission Mode",
     "mode_sub": "Approval Mode prompts per untrusted app; Full Access skips approval cards.",
     "mode_approval": "Approval Mode",
@@ -22,6 +37,7 @@
     "audit_empty": "No audit records yet.",
     "refresh": "Refresh",
     "stop": "Emergency Stop",
+    "stat_admin": "WebChat Role",
     "stat_enabled": "Master Switch",
     "stat_driver": "cua-driver",
     "stat_ax": "Accessibility",
