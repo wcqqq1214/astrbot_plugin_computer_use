@@ -1,7 +1,7 @@
 <h1 align="center">Local Desktop Computer Use</h1>
 
 <p align="center">
-  Safely control your local desktop directly from AstrBot WebChat using natural language and <code>cua-driver</code>, with Approval and Full Access mode switching.
+  Safely control your local desktop from AstrBot WebChat using natural language and <code>cua-driver</code>, with per-app approvals and one-click Full Access switching.
 </p>
 
 <p align="center">
@@ -17,19 +17,23 @@
 </p>
 
 <p align="center">
+  <a href="#tested-platforms-and-models">Tested Scope</a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#permission-modes-and-switching">Permission Modes</a> ·
-  <a href="#natural-language-usage">Natural-Language Usage</a> ·
-  <a href="#plugin-settings">Plugin Settings</a> ·
-  <a href="#multi-model-adaptation">Multi-Model Support</a> ·
+  <a href="#permission-modes-and-safety">Permission Modes</a> ·
+  <a href="#natural-language-examples">Examples</a> ·
+  <a href="#plugin-settings">Settings</a> ·
+  <a href="#model-adaptation-and-background-capture">Models &amp; Capture</a> ·
   <a href="#faq">FAQ</a>
 </p>
 
 ---
 
-This plugin bridges [`cua-driver`](https://github.com/trycua/cua) into a locally running AstrBot instance over MCP (`stdio`), complementing AstrBot's built-in `local` runtime (shell, Python, and filesystem tools). **No slash commands are required**: once enabled, WebChat administrators can invoke desktop Computer Use directly in natural language and toggle between **Approval Mode** and **Full Access Mode**.
+This plugin bridges [`cua-driver`](https://github.com/trycua/cua) into a local AstrBot instance over MCP (`stdio`), complementing AstrBot's built-in `local` runtime (shell, Python, and file tools). **No slash commands are required**: once enabled, WebChat administrators can inspect screens, capture public webpages in headless Chrome, and drive desktop apps in plain language, switching anytime between **Approval Mode** and **Full Access**. Requires **AstrBot 4.30.0+**.
 
-> **Platform support note**: Currently tested on **macOS (Apple Silicon)** only. While `cua-driver` also supports Windows and Linux, this plugin has not yet been tested on those platforms; feedback and PRs are welcome.
+## Tested platforms and models
+
+* **Platforms**: Tested on **macOS (Apple Silicon)** only so far. `cua-driver` also supports Windows and Linux, though this plugin has not yet been tested on those platforms; feedback and PRs are welcome.
+* **Models**: Tested with **DeepSeek** (e.g. `deepseek-flash`) and **GPT** multimodal models connected via [`astrbot_plugin_openai_oauth`](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth). Auto-detection rules for Claude, Gemini, and other vision + tool-calling models are built in, but have not all been verified end-to-end on real hardware.
 
 ## Quick start
 
@@ -44,99 +48,78 @@ This plugin bridges [`cua-driver`](https://github.com/trycua/cua) into a locally
   irm https://cua.ai/driver/install.ps1 | iex
   ```
 
-On macOS, run `cua-driver permissions grant` and enable **Accessibility** and **Screen Recording** for `Cua Driver` in **System Settings → Privacy & Security**.
-
-On macOS, capturing a public page by URL also requires Google Chrome installed in `/Applications`.
+On macOS, run `cua-driver permissions grant` and enable **Accessibility** and **Screen Recording** for `Cua Driver` in **System Settings → Privacy & Security**. Capturing public pages by URL on macOS also requires Google Chrome installed in `/Applications`.
 
 ### 2. Configure AstrBot and the plugin
 
-1. **Add your WebChat username as an administrator**: AstrBot treats sessions (including WebChat) as `member` unless the sender ID is listed in `admins_id`. Open AstrBot WebUI → **Config → Access Control → Administrators (`admins_id`)**, add your WebChat username (default: `astrbot`), and save.
+1. **Add your WebChat username as an administrator**: AstrBot treats sessions as `member` unless the sender ID is in `admins_id`. Open WebUI → **Config → Access Control → Administrators (`admins_id`)**, add your WebChat login username (default: `astrbot`), and save.
 2. **Turn on the plugin master switch**: Open **Plugins → Local Desktop Computer Use (`astrbot_plugin_computer_use`) → Config**, enable `enabled` (off by default), and save.
-3. Use a model with vision and tool calling in WebChat. If the provider defines `modalities`, include `image` and `tool_use`.
-4. **Verify readiness and mode**: Open **Plugin Views → control** on the plugin detail page — the setup card at the top checks admin status, `enabled`, `cua-driver`, and OS permissions automatically. Once ready, open **WebChat** and send desktop tasks directly in natural language.
-   > Optionally set `computer_use_runtime` to `local` in AstrBot settings if you also want local shell and file tools.
+3. **Select a vision + tool-calling model**: Pick a multimodal tool-calling model in WebChat (for example DeepSeek or GPT models via [`astrbot_plugin_openai_oauth`](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth)). If `modalities` is defined on the provider, include `image` and `tool_use`.
+4. **Verify setup and start chatting**: Open **Plugin Views → control** — the setup card at the top checks admin status, `enabled`, `cua-driver`, and OS permissions automatically. Once ready, send desktop tasks directly in WebChat (optionally set `computer_use_runtime` to `local` in AstrBot if you also want local shell and file tools).
 
-## Permission modes and switching
+## Permission modes and safety
 
-| Mode | App approvals |
-| --- | --- |
-| **Approval Mode (`approval`, default)** | For an untrusted app, choose **Allow once**, **Trust app in session** or **Deny** in WebChat. |
-| **Full Access (`full_access`)** | Skip app approvals. Blocked apps remain blocked. |
+| Mode | Regular app approvals | Always-enforced guardrails |
+| --- | --- | --- |
+| **Approval Mode (`approval`, default)** | Untrusted apps prompt a WebChat card (**Allow once**, **Trust app in session**, or **Deny**). | WebChat + admin gate, `blocked_apps`, per-action confirmation for sensitive input, audit log |
+| **Full Access (`full_access`)** | Skips regular app approval prompts. | WebChat + admin gate, `blocked_apps`, per-action confirmation for sensitive input, audit log |
 
-Both modes require a WebChat administrator. **Foreground input, desktop-wide input and input to existing browser windows** can change focus or switch tabs. Each such action needs one-time confirmation, including for trusted or pre-approved apps.
+> [!IMPORTANT]
+> **Foreground input, desktop-wide input, and input to existing browser windows** (Chrome, Safari, Firefox, Edge, Brave, Chromium, Arc, and ego lite) can change focus or switch tabs. In both modes (including trusted and pre-approved apps), every such action requires one-time confirmation.
 
-Switch anytime using **any of 3 synchronized paths**:
+Switch anytime via **3 synchronized paths**:
 
-1. **Plugin Views Control Page**: Open **Plugin Views → control** on the plugin detail page and click the segmented toggle (**Approval Mode** ↔ **Full Access**). The page also displays driver permissions, recent audit entries, and an **Emergency Stop** button.
-2. **Plugin Settings**: Change `permission_mode` in plugin configuration.
-3. **Natural Language**: Ask in WebChat to *"Switch to Full Access mode"* or *"Switch back to Approval mode"* (`cu_control(action="set_mode", mode=...)`):
-   * Downshifting (`full_access` → `approval`) applies immediately.
-   * Elevating (`approval` → `full_access`) requires **Save and enable Full Access**. The setting applies to all sessions and persists across restarts.
+1. **Plugin Views Control Page**: Open **Plugin Views → control** and click the segmented toggle (**Approval Mode** ↔ **Full Access**). This page also shows driver permissions and recent audit logs.
+2. **Plugin Settings**: Set `permission_mode` and save.
+3. **Natural Language**: Say *"Switch to Full Access"* or *"Switch back to Approval mode"* in WebChat: downshifting applies immediately; elevating requires clicking **Save and enable Full Access**, applies across all sessions, and persists across restarts.
 
-**Emergency Stop** and the WebChat stop command pause desktop control for all sessions, clear session trust and cancel queued actions. Actions already delivered to an app cannot be undone. Select **Resume desktop control** in **Plugin Views → control** to continue. The pause lasts only until the plugin reloads.
+**Emergency Stop and Resume**: Clicking **Emergency Stop** in the control panel or issuing a stop request in WebChat pauses desktop control for all sessions, clears session trust, and cancels queued actions (actions already delivered to an app cannot be undone). This pause lasts until the plugin reloads, or you can click **Resume desktop control** in **Plugin Views → control**.
 
-## Natural-language usage
+## Natural-language examples
 
-* **Capture a page in the background** — *"Open the Bilibili homepage and send a screenshot here."*
+* **Capture a page in the background**: *"Open the Bilibili homepage and send a screenshot here."*
 * **Operate desktop apps**: *"List open windows and add a note in Notes reminding me about the 9am meeting."*
-* **Switch permission mode**: *"Switch Computer Use to Full Access mode"* / *"Switch back to Approval mode"* (`cu_control(action="set_mode", mode=...)`)
-* **Check permissions and status**: *"Check if cua-driver and macOS permissions are ready."* (`cu_control(action="status")`)
-* **Revoke trust for an app**: *"Revoke session trust for Notes."* (`cu_control(action="untrust_app", app_name="Notes")`)
-* **Stop desktop control**: *"Stop local desktop control and close the driver."* (`cu_control(action="stop")`)
+* **Switch permission mode**: *"Enable Full Access"* / *"Switch back to Approval mode"* (`cu_control(action="set_mode", mode=...)`)
+* **Check status and detected model**: *"Check driver permissions and active model settings."* (`cu_control(action="status")`)
+* **Revoke trust or stop**: *"Revoke session trust for Notes."* / *"Stop local desktop control."*
 
 ## Plugin settings
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `enabled` | `false` | Allow WebChat administrators to control this desktop. |
-| `permission_mode` | `approval` | Approval Mode (`approval`) or Full Access (`full_access`). |
-| `approval_timeout_seconds` | `60` | Set in Approval Mode. All confirmation cards expire automatically, even if the chat is reopened. |
-| `preapproved_apps` | `[]` | Approval Mode only. Skip regular app approvals for these apps in all sessions. |
-| `blocked_apps` | Password managers, system settings and others | Block these apps in both modes, even if pre-approved. |
-| `cua_driver_command` | *(empty)* | Enter the absolute path to the executable only if automatic discovery fails. |
+| `enabled` | `false` | Master switch allowing WebChat administrators to control this desktop. |
+| `permission_mode` | `approval` | `approval` (per-app confirmation) or `full_access` (skip regular app approvals). |
+| `approval_timeout_seconds` | `60` | Approval Mode only; confirmation cards expire automatically, even after reopening chat. |
+| `preapproved_apps` | `[]` | Approval Mode only; skips regular approvals for listed apps across sessions (sensitive input still confirms). |
+| `blocked_apps` | Password managers, system settings, etc. | Always blocked in both modes; takes precedence over pre-approvals. |
+| `cua_driver_command` | *(empty)* | Set an absolute path to `cua-driver` only if automatic discovery fails. |
 
-Tool notices and approval fallback text use the AstrBot session's reply language. Switching permission modes preserves approval settings.
+Tool notices and fallback messages follow the AstrBot session locale. Switching permission modes preserves your approval settings.
 
-## Multi-model adaptation
+## Model adaptation and background capture
 
-At the start of each turn, the plugin checks the request's model ID, the WebChat model selection, then the session provider's default model, in that order. Changing models in WebChat takes effect on the next turn. AstrBot handles model selection, retries and fallback. The prompt and tools use the same coordinate rules throughout the turn.
-
-All models share seven tools (`cu_control`, `cu_list_windows`, `cu_observe`, `cu_click`, `cu_type`, `cu_scroll_drag`, `cu_window_action`). Actions prefer Accessibility element tokens. For controls without a token, such as a canvas, use coordinates from the latest `cu_observe` image without applying a Retina scale factor.
-
-Screenshots respect AstrBot's image limits. The longest edge is capped at 2560 pixels, or 2048 for GPT. Gemini uses a 0–1000 coordinate grid. DeepSeek, GPT, Claude and other models use screenshot pixels. Ask WebChat to run `cu_control(action="status")` to check the detected profile and coordinates.
+* **Per-turn model and coordinate detection**: At the start of each turn, the plugin checks the request model ID, WebChat model selection, and session provider default in order, so switching models takes effect on the next turn (AstrBot handles model selection, retries, and fallback). All seven tools (`cu_control`, `cu_list_windows`, `cu_observe`, `cu_click`, `cu_type`, `cu_scroll_drag`, `cu_window_action`) prefer Accessibility `element_token` actions with background delivery and fall back to pixel coordinates from the latest screenshot (no manual Retina scaling needed).
+  * **Image caps & coordinates**: Longest screenshot edge is capped at `2560px` (`2048px` for GPT). Gemini uses a `0–1000` normalized grid; DeepSeek, GPT, Claude, and others use delivered screenshot pixels.
+* **Tab-safe public webpage capture**: For public HTTP(S) pages, `cu_observe(url=...)` launches headless Chrome with a temporary profile, waits five seconds of virtual time for scripts, captures the page, and cleans up — keeping your open tabs untouched and isolated from browser logins (for authenticated pages, ask to observe an already open window).
+* **On-demand screenshot delivery**: Routine observations return images to the model only. When you ask to see a screenshot, the assistant passes `send_to_chat=true` to deliver the exact image once directly to WebChat (matching by URL if multiple pages were inspected in the same message).
 
 ## FAQ
 
 ### Agent replies "current role is member" / Shell or Python is disabled instead of using Computer Use?
 
-This happens when your WebChat username (e.g. `astrbot`) is not listed in `admins_id` or `enabled` is still `false`, so the 6 desktop action tools stay hidden:
-
-1. Whenever prerequisites are missing on WebChat, asking for a desktop task triggers an inline **`error_card` setup guide**, and **Plugin Views → control** displays a setup checklist card at the top.
-2. Add your WebChat username (`astrbot` by default) under **Config → Access Control → Administrators (`admins_id`)**, enable `enabled` in plugin settings, and retry.
+If your WebChat username is missing from `admins_id` or `enabled` is `false`, the 6 desktop action tools remain hidden while `cu_control` emits an inline **`error_card` setup guide** (also shown at the top of **Plugin Views → control**). Add your username (default: `astrbot`) under **Config → Access Control → Administrators (`admins_id`)**, enable `enabled` in plugin settings, and retry.
 
 ### `cua-driver` not found?
 
-Verify installation and ensure `~/.local/bin/cua-driver` or `/Applications/CuaDriver.app/Contents/MacOS/cua-driver` is executable, or set `cua_driver_command` explicitly in plugin settings.
+Verify `~/.local/bin/cua-driver` or `/Applications/CuaDriver.app/Contents/MacOS/cua-driver` is installed and executable, or set `cua_driver_command` in plugin settings.
 
-### Blank screenshots or clicks ignored on macOS?
+### Blank screenshots or ignored clicks on macOS?
 
-Check `cua-driver permissions status --json`. If `accessibility` or `screen_recording` is `false`, run `cua-driver permissions grant`, enable both toggles in System Settings, and restart AstrBot.
-
-### Can I get a screenshot without changing my active tab?
-
-For a public webpage, name the site or give its URL. The plugin uses `cu_observe(url=...)` to open the HTTP(S) page in headless Chrome with a fresh profile. It allows five seconds of virtual time for page scripts and removes the profile after capture. For pages that require a login or take longer to load, ask for a screenshot of an existing window once the page is ready.
-
-`delivery_mode="background"` sends input to the target window. Sending ⌘T still switches that window to a new tab. The plugin requests one-time confirmation for input to Chrome, Safari, Firefox, Edge, Brave, Chromium, Arc and ego lite.
-
-### Which screenshots appear in chat?
-
-Ordinary observations return images to the model only. When you request a screenshot, the assistant sets `send_to_chat=true` on its final `cu_observe` call. The plugin sends one image directly to the current WebChat conversation and returns a delivery status to the model.
-
-If you ask the assistant to read and send a page, the plugin sends the last image it saw for that URL, even if it looked at other pages in between. It sends each URL's screenshot once per message. A new message starts with a fresh capture.
+Run `cua-driver permissions status --json` to confirm both `accessibility` and `screen_recording` are `true`. If not, run `cua-driver permissions grant`, enable both in System Settings, and restart AstrBot.
 
 ## Security and disclaimer
 
-- **Local trusted environments only**: Never expose an AstrBot Dashboard with this plugin enabled on a public network without HTTPS, VPN, or SSH tunneling.
-- **Audit trail**: All permission checks, mode changes, and tool executions are appended to `data/plugin_data/astrbot_plugin_computer_use/audit.jsonl`.
+* **Local trusted environments only**: Never expose an AstrBot Dashboard with this plugin enabled to the public internet without authentication; use HTTPS, a VPN, or an SSH tunnel for remote access.
+* **Audit log**: Permission checks, mode changes, and tool executions are appended to `data/plugin_data/astrbot_plugin_computer_use/audit.jsonl`.
 
-Architecture informed by [trycua/cua](https://github.com/trycua/cua) and [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness). Licensed under [AGPL-3.0](LICENSE).
+Informed by [trycua/cua](https://github.com/trycua/cua) and [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness). Licensed under [AGPL-3.0](LICENSE).

@@ -2,18 +2,29 @@
 
 ## [Unreleased]
 
-- 各模型共用桌面操作提示，模型选择、请求重试和回退由 AstrBot 负责。
-- 按本轮模型 ID 自动确定截图上限和坐标模式，按实际图片尺寸定位。工具提示跟随会话语言，Full Access 隐藏应用审批设置。
-- macOS 支持在无窗口 Chrome 中截取公开网页。前台输入、整屏输入和操作已有浏览器窗口均需逐次确认。
-- 移除截图预览开关。用户要求收图时直接发送一张图片，避免重复转发和显示图片文件标记。
-- 为网页脚本预留加载时间。同一轮按网址发送模型看到的截图，避免重新加载导致图片与回答不一致。
-- 审批卡显示组合键、输入位置、滚动单位和拖拽起止坐标，超时后禁用操作。
-- Share desktop instructions across models and leave model selection, retries and fallback to AstrBot.
-- Detect screenshot limits and coordinates from the model ID each turn and map clicks using the delivered image size. Use the session locale and hide approval settings in Full Access.
-- Capture public pages in headless Chrome on macOS. Confirm foreground, desktop-wide and existing browser input for each action.
-- Remove the screenshot preview setting. Deliver requested screenshots directly to WebChat once, without duplicate relays or visible image markers.
-- Allow page scripts to run before capture and send the image the model saw for each URL in the current turn.
-- Show modifiers, typing positions, scroll units and drag endpoints on approval cards. Disable expired requests.
+### 新增
+
+- 支持通过 [`astrbot_plugin_openai_oauth`](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth) 接入的 GPT 等多模态模型，每轮自动识别模型 ID 并应用对应截图尺寸上限（GPT 2048px / 其余 2560px）与坐标模式（Gemini 使用 0–1000 归一化坐标，DeepSeek/GPT/Claude 使用截图像素坐标）。
+- 新增 WebChat 配置引导错误卡片（`error_card`）与 **Plugin Views → control** 顶部环境诊断卡片，缺少管理员权限、`enabled` 开关、`cua-driver` 或 macOS 权限时直接展示修复步骤；支持「紧急停止」后在控制面板一键恢复桌面控制。
+- macOS 支持通过 `cu_observe(url=...)` 在独立无头 Chrome 中后台截取公开网页，不切换日常浏览器标签页，截完自动清理临时用户目录。
+
+### 优化与修复
+
+- 精简插件配置与共享提示词：各模型共用桌面操作引导，模型选择、重试与回退由 AstrBot 负责；工具提示跟随会话语言，Full Access 隐藏应用审批设置并支持点击「保存并开启 Full Access」跨重启持久生效。
+- 前台输入、整屏输入与操作已有浏览器窗口（Chrome、Safari、Firefox、Edge、Brave、Chromium、Arc、ego lite）统一要求逐次确认；审批卡展示组合键、输入位置、滚动单位与拖拽坐标，超时后自动禁用按钮。
+- 优化截图定位与按需发图：按实际送达图片尺寸反算坐标并隔离不同窗口快照；同一轮按网址复发模型最后查看的原图，避免二次转发、重复加载或显示图片标记。
+
+### Added
+
+- Support GPT multimodal models via [`astrbot_plugin_openai_oauth`](https://github.com/wcqqq1214/astrbot_plugin_openai_oauth) alongside DeepSeek and other vision models, detecting model IDs per turn to apply screenshot limits (`2048px` for GPT, `2560px` otherwise) and coordinate grids (`0–1000` for Gemini, delivered image pixels for DeepSeek/GPT/Claude).
+- Add the WebChat `error_card` setup guide and **Plugin Views → control** diagnostic card for missing admin access, disabled plugin state, missing `cua-driver`, or missing macOS permissions, plus **Resume desktop control** after an emergency stop.
+- Support background public webpage captures on macOS via headless Chrome (`cu_observe(url=...)`) with a temporary profile and 5-second virtual script time, leaving active browser tabs untouched.
+
+### Changed & Fixed
+
+- Share desktop instructions across models and simplify settings (leaving model routing, retries, and fallback to AstrBot, following session locale, and hiding approval-only options in Full Access with persistent **Save and enable Full Access** elevation).
+- Require one-time confirmation for foreground input, desktop-wide input, and input to existing browser windows; display modifier keys, typing targets, scroll units, and drag endpoints on approval cards and disable expired cards.
+- Map coordinates accurately from delivered screenshot dimensions, isolate window snapshots, and deliver requested screenshots once per URL directly from the image the model inspected.
 
 ## [v0.1.0] - 2026-12-15
 
