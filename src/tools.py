@@ -30,6 +30,13 @@ from .messages import resolve_language, t
 from .model_profile import resolve_profile
 from .policy import PolicyEngine, normalize_app_name
 
+_ACTION_SCOPE = {
+    "type": "string",
+    "enum": ["window", "desktop"],
+    "description": "Provide a pid or element_token for a window. Set desktop explicitly for desktop actions.",
+    "default": "window",
+}
+
 COMPUTER_USE_TOOL_NAMES = frozenset(
     {
         "cu_control",
@@ -153,7 +160,7 @@ async def _preflight_and_authorize(
     window_id: int | None = None,
     element_token: str | None = None,
     bundle_id: str | None = None,
-    is_desktop_wide: bool = False,
+    scope: str | None = None,
     skip_app_gate: bool = False,
 ) -> tuple[str | None, str | None]:
     """Enforce platform/admin/lease/app-consent before calling the driver."""
@@ -205,8 +212,15 @@ async def _preflight_and_authorize(
     if skip_app_gate:
         return "System", None
 
+    if scope == "window" and not element_token and pid is None:
+        return (
+            None,
+            "error: Provide a pid or element_token for window actions. Use scope='desktop' only for desktop actions.",
+        )
+
+    is_desktop_wide = scope == "desktop"
     if is_desktop_wide:
-        if element_token or pid is not None or window_id is not None:
+        if app_name or element_token or pid is not None or window_id is not None:
             return None, "error: Use either a desktop or a window target."
         target_label = "Desktop"
     else:
@@ -375,24 +389,24 @@ def _resolve_mapped_xy(
     window_id: int | None,
     x: float | None,
     y: float | None,
-) -> tuple[float | None, float | None, str | None]:
+) -> tuple[float | None, float | None, dict[str, Any]]:
     if x is None or y is None:
-        return x, y, None
+        return x, y, {}
     cfg = state.config_getter()
     _, coord_mode = resolve_profile(
         cfg.get("model_profile", "deepseek"),
         cfg.get("coordinate_mode", "auto"),
     )
     capture_key = f"{umo}:desktop" if scope == "desktop" else f"{umo}:{pid}:{window_id}"
-    capture_info = state.last_captures.get(capture_key)
+    capture_info = state.last_captures.get(capture_key, {})
     if coord_mode == "normalized_1000" and not capture_info:
         raise ValueError(
             "Call cu_observe on this target before using normalized coordinates."
         )
-    scaled: ScaledImage | None = capture_info.get("scaled") if capture_info else None
-    capture_id: str | None = capture_info.get("capture_id") if capture_info else None
-    mapped_x, mapped_y = map_coordinates(x, y, coord_mode=coord_mode, scaled=scaled)
-    return mapped_x, mapped_y, capture_id
+    mapped_x, mapped_y = map_coordinates(
+        x, y, coord_mode=coord_mode, scaled=capture_info.get("scaled")
+    )
+    return mapped_x, mapped_y, capture_info
 
 
 @dataclass
@@ -759,7 +773,7 @@ class CuObserveTool(FunctionTool):
             app_name=app_name,
             pid=pid,
             window_id=window_id,
-            is_desktop_wide=is_desktop,
+            scope="desktop" if is_desktop else "window",
         )
         if err:
             return err
@@ -929,11 +943,7 @@ class CuClickTool(FunctionTool):
                     "enum": ["background", "foreground"],
                     "default": "background",
                 },
-                "scope": {
-                    "type": "string",
-                    "enum": ["window", "desktop"],
-                    "default": "window",
-                },
+                "scope": _ACTION_SCOPE.copy(),
             },
         }
     )
@@ -955,8 +965,6 @@ class CuClickTool(FunctionTool):
     ) -> ToolExecResult:
         if not element_token and (x is None or y is None):
             return "error: Provide either `element_token` or both `x` and `y`."
-        if not element_token and pid is None:
-            scope = "desktop"
         args = {
             "element_token": element_token,
             "pid": pid,
@@ -977,7 +985,7 @@ class CuClickTool(FunctionTool):
             pid=pid,
             window_id=window_id,
             element_token=element_token,
-            is_desktop_wide=scope == "desktop",
+            scope=scope,
         )
         if err:
             return err
@@ -986,7 +994,7 @@ class CuClickTool(FunctionTool):
         actor = str(context.context.event.get_sender_id() or "unknown")
         started = time.monotonic()
         try:
-            mapped_x, mapped_y, capture_id = _resolve_mapped_xy(
+            mapped_x, mapped_y, capture = _resolve_mapped_xy(
                 self.state,
                 umo=umo,
                 scope=scope,
@@ -1005,7 +1013,7 @@ class CuClickTool(FunctionTool):
                 clicks=clicks,
                 modifiers=modifiers,
                 delivery_mode=delivery_mode,
-                capture_id=capture_id if mapped_x is not None else None,
+                capture_id=capture.pop("capture_id", None),
                 scope=scope,
             )
             self.state.audit.record(
@@ -1089,11 +1097,7 @@ class CuTypeTool(FunctionTool):
                     "enum": ["background", "foreground"],
                     "default": "background",
                 },
-                "scope": {
-                    "type": "string",
-                    "enum": ["window", "desktop"],
-                    "default": "window",
-                },
+                "scope": _ACTION_SCOPE.copy(),
             },
         }
     )
@@ -1116,8 +1120,6 @@ class CuTypeTool(FunctionTool):
     ) -> ToolExecResult:
         if text is None and key is None and not keys:
             return "error: Provide `text`, `key`, or `keys`."
-        if not element_token and pid is None:
-            scope = "desktop"
         args = {
             "text_length": len(text) if text is not None else None,
             "key": key,
@@ -1138,7 +1140,7 @@ class CuTypeTool(FunctionTool):
             pid=pid,
             window_id=window_id,
             element_token=element_token,
-            is_desktop_wide=scope == "desktop",
+            scope=scope,
         )
         if err:
             return err
@@ -1254,11 +1256,7 @@ class CuScrollDragTool(FunctionTool):
                     "enum": ["background", "foreground"],
                     "default": "background",
                 },
-                "scope": {
-                    "type": "string",
-                    "enum": ["window", "desktop"],
-                    "default": "window",
-                },
+                "scope": _ACTION_SCOPE.copy(),
             },
         }
     )
@@ -1289,8 +1287,6 @@ class CuScrollDragTool(FunctionTool):
             )
         if action == "drag" and None in (from_x, from_y, to_x, to_y):
             return "error: `drag` requires `from_x`, `from_y`, `to_x`, and `to_y`."
-        if not element_token and pid is None:
-            scope = "desktop"
         args = {
             "action": action,
             "direction": direction if action == "scroll" else None,
@@ -1308,7 +1304,7 @@ class CuScrollDragTool(FunctionTool):
             pid=pid,
             window_id=window_id,
             element_token=element_token,
-            is_desktop_wide=scope == "desktop",
+            scope=scope,
         )
         if err:
             return err

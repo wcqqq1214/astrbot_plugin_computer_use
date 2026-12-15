@@ -383,7 +383,13 @@ class CuaDriver:
         capture_id: str | None = None,
         scope: str = "window",
     ) -> dict[str, Any]:
-        if clicks == 2 and button == "left" and not modifiers and scope == "window":
+        if (
+            capture_id is None
+            and clicks == 2
+            and button == "left"
+            and not modifiers
+            and scope == "window"
+        ):
             return await self._call_tool(
                 "double_click",
                 {
@@ -396,7 +402,7 @@ class CuaDriver:
                     "session": self._session_id,
                 },
             )
-        if button == "right" and scope == "window":
+        if capture_id is None and button == "right" and scope == "window":
             return await self._call_tool(
                 "right_click",
                 {

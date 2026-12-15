@@ -378,6 +378,17 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(blocked.startswith("error:"))
                 self.assertEqual(len(stub_driver.clicks), 3)
 
+                typing = next(t for t in plugin._tools if t.name == "cu_type")
+                result = await typing.call(run_ctx, app_name="Notes", text="example")
+                self.assertTrue(result.startswith("error:"))
+
+                for x in (10, 20):
+                    await click_tool.call(run_ctx, pid=123, window_id=456, x=x, y=20)
+                self.assertEqual(
+                    [call["capture_id"] for call in stub_driver.clicks[-2:]],
+                    ["cap_1", None],
+                )
+
                 # 8. Downshifting full_access -> approval applies immediately without card
                 down_res = json.loads(
                     str(
@@ -390,7 +401,6 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cfg["permission_mode"], "approval")
                 self.assertEqual(len(emitted_cards), 2)
 
-                typing = next(t for t in plugin._tools if t.name == "cu_type")
                 pending = asyncio.create_task(
                     typing.call(run_ctx, pid=999, window_id=888, text="private message")
                 )
