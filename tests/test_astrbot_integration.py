@@ -60,7 +60,7 @@ async def _browser_site():
             visits.append(b"session=member" in request)
             body = b"<script>setTimeout(() => document.body.style.background = 'lime', 1600)</script>"
         elif path == b"/live":
-            body = b"<script>setTimeout(() => document.body.style.background = 'lime', 8000)</script>"
+            body = b"<script>setTimeout(() => document.body.style.background = 'lime', 12000)</script>"
         elif path == b"/async":
             body = (
                 b"""<button style="width:200px;height:100px" """
@@ -731,8 +731,13 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
                 self.run_ctx, url=origin + "/live", send_to_chat=True
             )
             page_id = json.loads(first.content[0].text)["page_id"]
-            updated = await observe.call(self.run_ctx, page_id=page_id)
             original = await self.event.sent[0].chain[0].convert_to_base64()
+            unchanged = await observe.call(self.run_ctx, page_id=page_id)
+            self.assertEqual(unchanged.content[1].data, original)
+            await observe.call(self.run_ctx, page_id=page_id, send_to_chat=True)
+            self.assertEqual(len(self.event.sent), 1)
+
+            updated = await observe.call(self.run_ctx, page_id=page_id)
             self.assertNotEqual(updated.content[1].data, original)
             await observe.call(self.run_ctx, page_id=page_id, send_to_chat=True)
             await observe.call(self.run_ctx, page_id=page_id, send_to_chat=True)
@@ -741,6 +746,25 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
                 await self.event.sent[1].chain[0].convert_to_base64(),
                 updated.content[1].data,
             )
+
+    @unittest.skipUnless(
+        Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"
+    )
+    async def test_wait_advances_the_managed_page_clock(self) -> None:
+        async with _browser_site() as (origin, _):
+            observe = self.tools["cu_observe"]
+            first = await observe.call(self.run_ctx, url=origin + "/live")
+            page_id = json.loads(first.content[0].text)["page_id"]
+            # Two observations advance ten seconds. The page changes at twelve.
+            await self.tools["cu_window_action"].call(
+                self.run_ctx, action="wait", wait_ms=3000
+            )
+            result = await observe.call(self.run_ctx, page_id=page_id)
+            with Image.open(
+                io.BytesIO(base64.b64decode(result.content[1].data))
+            ) as img:
+                red, green, _ = img.convert("RGB").getpixel((400, 200))
+                self.assertGreater(green, red)
 
     @unittest.skipUnless(
         Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"

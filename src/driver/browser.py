@@ -95,6 +95,15 @@ class _Page:
             )
         await self.call("Page.navigate", url=url, wait_for="Page.domContentEventFired")
 
+    async def advance(self, budget: int, policy: str = "advance") -> None:
+        """Run page timers for the requested virtual milliseconds."""
+        await self.call(
+            "Emulation.setVirtualTimePolicy",
+            policy=policy,
+            budget=budget,
+            wait_for="Emulation.virtualTimeBudgetExpired",
+        )
+
     async def screenshot(self) -> str:
         """Let delayed page scripts run, then return Chrome's base64 PNG."""
         policy = "pauseIfNetworkFetchesPending"
@@ -104,12 +113,7 @@ class _Page:
                 await self.call("Page.captureScreenshot", clip=_FIRST_PAINT)
             try:
                 async with asyncio.timeout(5):
-                    await self.call(
-                        "Emulation.setVirtualTimePolicy",
-                        policy=policy,
-                        budget=budget,
-                        wait_for="Emulation.virtualTimeBudgetExpired",
-                    )
+                    await self.advance(budget, policy)
             except TimeoutError:
                 # Resume the pending budget, then advance the remaining frames freely.
                 policy = "advance"
@@ -296,6 +300,18 @@ class WebBrowser:
             )
         return page
 
+    async def advance_time(self, session: str, wait_ms: int) -> None:
+        """Advance the page clock paused by the last screenshot.
+
+        Args:
+            session: Chat whose managed page should run timers.
+            wait_ms: Requested wait in milliseconds.
+        """
+        async with self._operation():
+            page = self._pages.get(session)
+            if page:
+                await page.advance(wait_ms)
+
     async def observe(self, session: str, page_id: str) -> str:
         """Capture the current state without navigating away from the active page.
 
@@ -388,12 +404,7 @@ class WebBrowser:
                         text="\r" if kind == "keyDown" else "",
                     )
             # Let queued form submissions run even if a resource is still pending.
-            await page.call(
-                "Emulation.setVirtualTimePolicy",
-                policy="advance",
-                budget=100,
-                wait_for="Emulation.virtualTimeBudgetExpired",
-            )
+            await page.advance(100)
             # Hidden targets cannot open tabs. Follow the requested link in place.
             if page.popup_url:
                 url, page.popup_url = page.popup_url, None

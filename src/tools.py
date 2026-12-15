@@ -74,9 +74,9 @@ COMPUTER_USE_TOOL_NAMES = frozenset(
 
 @dataclass(repr=False)
 class _WebScreenshot:
-    image: ScaledImage | None
+    preview: ScaledImage | None
     page_id: str | None
-    sent: bool = False
+    delivered: ScaledImage | None = None
 
 
 @dataclass(repr=False)
@@ -544,8 +544,7 @@ async def _web_input(
         )
         pages = event.get_extra(_PAGE_CAPTURES_KEY)
         if pages and (shot := pages.images.get(("managed", page_id))):
-            shot.image = None
-            shot.sent = False
+            shot.preview = shot.delivered = None
     except DriverError as exc:
         err = await _format_and_emit_driver_error(state, event, exc)
     state.audit.record(
@@ -962,15 +961,14 @@ class CuObserveTool(FunctionTool):
                 )
                 if screenshot.page_id and screenshot.page_id != active.get("page_id"):
                     # A closed page can still supply an image, never an input target.
-                    if send_to_chat and screenshot.image:
-                        scaled = screenshot.image
-                        page_id = None
-                elif (
-                    (screenshot.sent and url)
-                    or (send_to_chat and not screenshot.sent)
-                    or screenshot.image is None
-                ):
-                    scaled = screenshot.image
+                    if send_to_chat:
+                        scaled = screenshot.preview or screenshot.delivered
+                        if scaled:
+                            page_id = None
+                elif send_to_chat or (url and screenshot.preview is None):
+                    scaled = screenshot.preview
+                    if url:
+                        scaled = scaled or screenshot.delivered
                     page_id = screenshot.page_id
         else:
             if (pid is None) != (window_id is None):
@@ -1112,9 +1110,7 @@ class CuObserveTool(FunctionTool):
                 )
                 if web:
                     if screenshot and page_id == screenshot.page_id:
-                        if screenshot.image != scaled:
-                            screenshot.sent = False
-                            screenshot.image = scaled
+                        screenshot.preview = scaled
                     else:
                         screenshot = _WebScreenshot(scaled, page_id)
                         pages.images[page_key] = screenshot
@@ -1146,12 +1142,13 @@ class CuObserveTool(FunctionTool):
                     "height": scaled.geometry.height,
                 }
                 if send_to_chat and context.context.send_to_user:
-                    if not screenshot or not screenshot.sent:
+                    if not screenshot or screenshot.delivered != scaled:
                         await event.send(
                             MessageChain().base64_image(scaled.base64_data)
                         )
-                        if screenshot:
-                            screenshot.sent = True
+                    if screenshot:
+                        screenshot.delivered = scaled
+                        screenshot.preview = None
                     summary["sent_to_chat"] = True
 
             content: list[ContentBlock] = [
@@ -1824,6 +1821,9 @@ class CuWindowActionTool(FunctionTool):
         try:
             if action == "wait":
                 bounded = max(100, min(15000, int(wait_ms)))
+                browser = self.state.browsers.get(actor)
+                if browser:
+                    await browser.advance_time(umo, bounded)
                 await asyncio.sleep(bounded / 1000.0)
                 return _to_json({"ok": True, "waited_ms": bounded})
 
