@@ -104,12 +104,13 @@ class _Page:
             wait_for="Emulation.virtualTimeBudgetExpired",
         )
 
-    async def screenshot(self) -> str:
+    async def screenshot(self, *, initial: bool = False) -> str:
         """Let delayed page scripts run, then return Chrome's base64 PNG."""
         policy = "pauseIfNetworkFetchesPending"
-        for frame, budget in enumerate((1000, 4000)):
+        # Prime lazy loading only on open. Clipped captures can hang after scrolling.
+        budgets = (1000, 4000) if initial else (5000,)
+        for frame, budget in enumerate(budgets):
             if frame:
-                # A paint triggers lazy loading without transferring a full preview.
                 await self.call("Page.captureScreenshot", clip=_FIRST_PAINT)
             try:
                 async with asyncio.timeout(5):
@@ -279,7 +280,7 @@ class WebBrowser:
             page = _Page(socket)
             try:
                 await page.navigate(url, managed=profile == "managed")
-                data = await page.screenshot()
+                data = await page.screenshot(initial=True)
                 if profile == "user":
                     return data, None
                 previous = self._pages.get(session)

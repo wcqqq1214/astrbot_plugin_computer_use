@@ -883,7 +883,18 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
             await self.tools["cu_scroll_drag"].call(
                 self.run_ctx, page_id=page_id, by="page", amount=1
             )
-            await observe.call(self.run_ctx, page_id=page_id, send_to_chat=True)
+            # A clipped capture after scrolling can hang Chrome's hidden target.
+            with patch.object(
+                browser._Page, "call", autospec=True, side_effect=browser._Page.call
+            ) as cdp:
+                await observe.call(self.run_ctx, page_id=page_id, send_to_chat=True)
+            self.assertFalse(
+                any(
+                    "clip" in call.kwargs
+                    for call in cdp.call_args_list
+                    if call.args[1] == "Page.captureScreenshot"
+                )
+            )
             (image,) = self.event.sent[0].chain
             data = base64.b64decode(await image.convert_to_base64())
             with Image.open(io.BytesIO(data)) as img:
