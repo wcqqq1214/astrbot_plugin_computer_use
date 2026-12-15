@@ -1,0 +1,1206 @@
+"""AstrBot FunctionTools exposing safe local desktop Computer Use via cua-driver."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import mcp
+from astrbot.api import FunctionTool, logger
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.agent.runtime import get_agent_permissions
+from astrbot.core.agent.tool import ToolExecResult
+from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
+from mcp.types import ContentBlock
+
+from .approval import ApprovalManager
+from .audit import AuditLogger
+from .driver.base import DesktopDriver, DriverError
+from .image_utils import ScaledImage, map_coordinates, prepare_screenshot
+from .messages import resolve_language, t
+from .model_profile import resolve_profile
+from .policy import PolicyEngine
+
+COMPUTER_USE_TOOL_NAMES = frozenset(
+    {
+        "cu_list_windows",
+        "cu_observe",
+        "cu_click",
+        "cu_type",
+        "cu_scroll_drag",
+        "cu_window_action",
+    }
+)
+
+
+@dataclass
+class DesktopToolState:
+    """Shared runtime state injected into all Computer Use tools."""
+
+    policy: PolicyEngine
+    approval: ApprovalManager
+    audit: AuditLogger
+    driver: DesktopDriver
+    module_name: str
+    config_getter: Any
+    context_getter: Any
+    window_apps: dict[tuple[int, int], str] = field(default_factory=dict)
+    pid_apps: dict[int, str] = field(default_factory=dict)
+    snapshot_apps: dict[str, str] = field(default_factory=dict)
+    last_captures: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def remember_windows(self, windows: list[dict[str, Any]]) -> None:
+        for win in windows:
+            if not isinstance(win, dict):
+                continue
+            pid = win.get("pid")
+            wid = win.get("window_id")
+            app_name = win.get("app_name")
+            if isinstance(app_name, str) and app_name.strip() and isinstance(pid, int):
+                self.pid_apps[pid] = app_name
+                if isinstance(wid, int):
+                    self.window_apps[(pid, wid)] = app_name
+
+    def resolve_app_name(
+        self,
+        *,
+        app_name: str | None = None,
+        pid: int | None = None,
+        window_id: int | None = None,
+        element_token: str | None = None,
+    ) -> str | None:
+        if isinstance(app_name, str) and app_name.strip():
+            return app_name.strip()
+        if (
+            pid is not None
+            and window_id is not None
+            and (found := self.window_apps.get((pid, window_id)))
+        ):
+            return found
+        if pid is not None and (found := self.pid_apps.get(pid)):
+            return found
+        if element_token and ":" in element_token:
+            snapshot_id = element_token.split(":", 1)[0]
+            if found := self.snapshot_apps.get(snapshot_id):
+                return found
+        return None
+
+
+def _to_json(data: Any) -> str:
+    return json.dumps(data, ensure_ascii=False, default=str)
+
+
+def _save_temp_image(raw_b64: str, mime_type: str, umo: str) -> str:
+    ext = ".jpg" if "jpeg" in mime_type else ".png"
+    safe_prefix = uuid.uuid5(uuid.NAMESPACE_DNS, umo).hex[:12]
+    target_dir = Path(get_astrbot_temp_path()) / "cu_screenshots"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    path = target_dir / f"{safe_prefix}-{uuid.uuid4().hex}{ext}"
+    path.write_bytes(base64.b64decode(raw_b64))
+    return str(path)
+
+
+async def _preflight_and_authorize(
+    state: DesktopToolState,
+    context: ContextWrapper[AstrAgentContext],
+    *,
+    tool_name: str,
+    args_summary: dict[str, Any],
+    app_name: str | None = None,
+    pid: int | None = None,
+    window_id: int | None = None,
+    element_token: str | None = None,
+    is_desktop_wide: bool = False,
+    skip_app_gate: bool = False,
+) -> tuple[str | None, str | None]:
+    """Enforce platform/admin/lease/app-consent before calling the driver."""
+    event = context.context.event
+    umo = event.unified_msg_origin
+    actor = str(event.get_sender_id() or "unknown")
+    platform_name = event.get_platform_name()
+    is_admin = get_agent_permissions(context).is_admin
+
+    cfg = state.config_getter()
+    state.policy.update_config(cfg)
+    lang = await resolve_language(
+        state.context_getter(),
+        umo,
+        str(cfg.get("chat_language", "auto")),
+    )
+
+    gate = state.policy.check_gate(
+        platform_name=platform_name,
+        is_admin=is_admin,
+        umo=umo,
+    )
+    if not gate.allowed:
+        err = t(gate.reason_key or "lease_inactive", lang=lang)
+        state.audit.record(
+            phase="denied",
+            umo=umo,
+            actor=actor,
+            tool=tool_name,
+            app=app_name or "N/A",
+            args_summary=args_summary,
+            decision=gate.reason_key,
+            ok=False,
+            error=err,
+        )
+        return None, f"error: {err}"
+
+    if skip_app_gate:
+        return "System", None
+
+    resolved_app = state.resolve_app_name(
+        app_name=app_name,
+        pid=pid,
+        window_id=window_id,
+        element_token=element_token,
+    )
+    if not resolved_app and not is_desktop_wide and pid is not None:
+        try:
+            win_resp = await state.driver.list_windows(on_screen_only=False)
+            windows = (win_resp.get("structured") or {}).get("windows") or []
+            state.remember_windows(windows)
+            resolved_app = state.resolve_app_name(pid=pid, window_id=window_id)
+        except (DriverError, OSError, RuntimeError, ValueError) as exc:
+            logger.debug("Fallback list_windows lookup failed: %s", exc)
+
+    target_label = "Desktop" if is_desktop_wide else (resolved_app or "Unknown App")
+    decision = state.policy.check_app(
+        umo,
+        target_label,
+        is_desktop_wide=is_desktop_wide,
+    )
+    if decision == "deny_blocked":
+        err = t("blocked_app", lang=lang, app=target_label)
+        state.audit.record(
+            phase="denied",
+            umo=umo,
+            actor=actor,
+            tool=tool_name,
+            app=target_label,
+            args_summary=args_summary,
+            decision="deny_blocked",
+            ok=False,
+            error=err,
+        )
+        return None, f"error: {err}"
+
+    if decision == "need_approval":
+        timeout_sec = state.policy.approval_timeout_seconds
+        fallback = t(
+            "approval_fallback",
+            lang=lang,
+            app=target_label,
+            tool=tool_name,
+            args=_to_json(args_summary),
+        )
+        outcome = await state.approval.request_approval(
+            event=event,
+            module_name=state.module_name,
+            umo=umo,
+            app_name=target_label,
+            tool_name=tool_name,
+            args_summary=args_summary,
+            timeout_seconds=timeout_sec,
+            fallback_text=fallback,
+            title="Computer Use Approval",
+        )
+        if outcome == "approve_app":
+            state.policy.trust_app(umo, target_label)
+        elif outcome != "approve_once":
+            msg_key = (
+                "approval_timeout"
+                if outcome == "timeout"
+                else (
+                    "approval_cancelled"
+                    if outcome == "cancelled"
+                    else "approval_denied"
+                )
+            )
+            err = t(
+                msg_key,
+                lang=lang,
+                app=target_label,
+                tool=tool_name,
+                timeout=timeout_sec,
+            )
+            state.audit.record(
+                phase="approval",
+                umo=umo,
+                actor=actor,
+                tool=tool_name,
+                app=target_label,
+                args_summary=args_summary,
+                decision=outcome,
+                ok=False,
+                error=err,
+            )
+            return None, f"error: {err}"
+
+        state.audit.record(
+            phase="approval",
+            umo=umo,
+            actor=actor,
+            tool=tool_name,
+            app=target_label,
+            args_summary=args_summary,
+            decision=outcome,
+            ok=True,
+        )
+
+    return target_label, None
+
+
+def _format_driver_error(state: DesktopToolState, exc: Exception) -> str:
+    cfg = state.config_getter()
+    lang = "zh-CN" if cfg.get("chat_language") != "en-US" else "en-US"
+    if isinstance(exc, DriverError):
+        if exc.code == "driver_missing":
+            return f"error: {t('driver_missing', lang=lang)}"
+        if exc.code == "permissions_missing":
+            return f"error: {t('permissions_missing', lang=lang, detail=str(exc))}"
+    return f"error: {exc}"
+
+
+def _resolve_mapped_xy(
+    state: DesktopToolState,
+    *,
+    umo: str,
+    scope: str,
+    pid: int | None,
+    window_id: int | None,
+    x: float | None,
+    y: float | None,
+) -> tuple[float | None, float | None, str | None]:
+    if x is None or y is None:
+        return x, y, None
+    cfg = state.config_getter()
+    _, coord_mode = resolve_profile(
+        cfg.get("model_profile", "deepseek"),
+        cfg.get("coordinate_mode", "auto"),
+    )
+    capture_key = (
+        f"{umo}:desktop"
+        if scope == "desktop" or pid is None or window_id is None
+        else f"{umo}:{pid}:{window_id}"
+    )
+    capture_info = state.last_captures.get(capture_key) or state.last_captures.get(
+        f"{umo}:latest"
+    )
+    scaled: ScaledImage | None = capture_info.get("scaled") if capture_info else None
+    capture_id: str | None = capture_info.get("capture_id") if capture_info else None
+    mapped_x, mapped_y = map_coordinates(x, y, coord_mode=coord_mode, scaled=scaled)
+    return mapped_x, mapped_y, capture_id
+
+
+@dataclass
+class CuListWindowsTool(FunctionTool):
+    state: DesktopToolState = field(kw_only=True, repr=False)
+    name: str = "cu_list_windows"
+    description: str = "List visible desktop windows with their pid, window_id, app_name, title, and bounds."
+    execution_timeout: int | None = 180
+    parameters: dict = field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "app": {
+                    "type": "string",
+                    "description": "Optional case-insensitive app name filter.",
+                },
+                "on_screen_only": {
+                    "type": "boolean",
+                    "description": "Only return windows on the current Space.",
+                    "default": True,
+                },
+            },
+        }
+    )
+
+    async def call(
+        self,
+        context: ContextWrapper[AstrAgentContext],
+        app: str | None = None,
+        on_screen_only: bool = True,
+    ) -> ToolExecResult:
+        args = {"app": app, "on_screen_only": on_screen_only}
+        target_label, err = await _preflight_and_authorize(
+            self.state,
+            context,
+            tool_name=self.name,
+            args_summary=args,
+            skip_app_gate=True,
+        )
+        if err:
+            return err
+
+        started = time.monotonic()
+        umo = context.context.event.unified_msg_origin
+        actor = str(context.context.event.get_sender_id() or "unknown")
+        try:
+            resp = await self.state.driver.list_windows(
+                app=app, on_screen_only=on_screen_only
+            )
+            windows = (resp.get("structured") or {}).get("windows") or []
+            self.state.remember_windows(windows)
+            compact = [
+                {
+                    "app_name": w.get("app_name"),
+                    "pid": w.get("pid"),
+                    "window_id": w.get("window_id"),
+                    "title": w.get("title"),
+                    "bounds": w.get("bounds"),
+                    "is_on_screen": w.get("is_on_screen"),
+                    "z_index": w.get("z_index"),
+                }
+                for w in windows
+                if isinstance(w, dict) and w.get("kind") != "window_sharing_indicator"
+            ]
+            self.state.audit.record(
+                phase="submit",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=target_label or "System",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=True,
+            )
+            return _to_json({"ok": True, "count": len(compact), "windows": compact})
+        except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
+            logger.warning("cu_list_windows failed: %s", exc)
+            err_msg = _format_driver_error(self.state, exc)
+            self.state.audit.record(
+                phase="error",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=target_label or "System",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=False,
+                error=err_msg,
+            )
+            return err_msg
+
+
+@dataclass
+class CuObserveTool(FunctionTool):
+    state: DesktopToolState = field(kw_only=True, repr=False)
+    name: str = "cu_observe"
+    description: str = (
+        "Observe a window (by pid + window_id, returning Accessibility tree with element_tokens and screenshot) "
+        "or the full desktop (when pid/window_id are omitted)."
+    )
+    execution_timeout: int | None = 180
+    parameters: dict = field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "pid": {"type": "integer", "description": "Target process ID."},
+                "window_id": {"type": "integer", "description": "Target window ID."},
+                "app_name": {
+                    "type": "string",
+                    "description": "Optional target app name for approval display.",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Optional case-insensitive AX element filter (supports a|b).",
+                },
+                "since": {
+                    "type": "string",
+                    "description": "Optional previous snapshot_id or 'latest' for diff read.",
+                },
+                "include_tree": {
+                    "type": "boolean",
+                    "description": "Include Accessibility element tree when observing a window.",
+                    "default": True,
+                },
+                "include_screenshot": {
+                    "type": "boolean",
+                    "description": "Include a screenshot image in the result.",
+                    "default": True,
+                },
+                "max_elements": {
+                    "type": "integer",
+                    "description": "Max AX nodes to walk (default 250).",
+                    "default": 250,
+                },
+            },
+        }
+    )
+
+    async def call(
+        self,
+        context: ContextWrapper[AstrAgentContext],
+        pid: int | None = None,
+        window_id: int | None = None,
+        app_name: str | None = None,
+        query: str | None = None,
+        since: str | None = None,
+        include_tree: bool = True,
+        include_screenshot: bool = True,
+        max_elements: int = 250,
+    ) -> ToolExecResult:
+        is_desktop = pid is None or window_id is None
+        args = {
+            "pid": pid,
+            "window_id": window_id,
+            "query": query,
+            "since": since,
+            "include_tree": include_tree,
+            "include_screenshot": include_screenshot,
+        }
+        target_label, err = await _preflight_and_authorize(
+            self.state,
+            context,
+            tool_name=self.name,
+            args_summary=args,
+            app_name=app_name,
+            pid=pid,
+            window_id=window_id,
+            is_desktop_wide=is_desktop,
+        )
+        if err:
+            return err
+
+        cfg = self.state.config_getter()
+        max_edge = max(320, min(2560, int(cfg.get("screenshot_max_edge", 1280))))
+        send_to_chat = bool(cfg.get("send_screenshot_to_chat", True))
+        umo = context.context.event.unified_msg_origin
+        actor = str(context.context.event.get_sender_id() or "unknown")
+        started = time.monotonic()
+
+        try:
+            resp = await self.state.driver.observe(
+                pid=pid,
+                window_id=window_id,
+                query=query,
+                since=since,
+                include_tree=include_tree,
+                include_screenshot=include_screenshot,
+                max_image_dimension=max_edge,
+                max_elements=max_elements,
+            )
+            structured = dict(resp.get("structured") or {})
+            if isinstance(structured.get("app_name"), str) and pid and window_id:
+                self.state.window_apps[(pid, window_id)] = structured["app_name"]
+            snapshot_id = structured.get("snapshot_id")
+            if isinstance(snapshot_id, str) and snapshot_id:
+                resolved_snap_app = structured.get("app_name") or target_label
+                if isinstance(resolved_snap_app, str) and resolved_snap_app:
+                    self.state.snapshot_apps[snapshot_id] = resolved_snap_app
+
+            scaled: ScaledImage | None = None
+            images = resp.get("images") or []
+            if images and include_screenshot:
+                raw_img = images[0]
+                scaled = prepare_screenshot(
+                    raw_img["base64"],
+                    max_edge=max_edge,
+                )
+                capture_entry = {
+                    "scaled": scaled,
+                    "capture_id": structured.get("capture_id"),
+                }
+                key = f"{umo}:desktop" if is_desktop else f"{umo}:{pid}:{window_id}"
+                self.state.last_captures[key] = capture_entry
+                self.state.last_captures[f"{umo}:latest"] = capture_entry
+
+                if send_to_chat and getattr(context.context, "send_to_user", True):
+                    temp_path = _save_temp_image(
+                        scaled.base64_data, scaled.mime_type, umo
+                    )
+                    try:
+                        await context.context.event.send(
+                            MessageChain().file_image(temp_path)
+                        )
+                    except (OSError, RuntimeError, ValueError) as send_err:
+                        logger.debug(
+                            "Failed to send CU preview to WebChat: %s", send_err
+                        )
+
+            _, coord_mode = resolve_profile(
+                cfg.get("model_profile", "deepseek"),
+                cfg.get("coordinate_mode", "auto"),
+            )
+            summary: dict[str, Any] = {
+                "ok": True,
+                "scope": "desktop" if is_desktop else "window",
+                "app_name": structured.get("app_name") or target_label,
+                "pid": structured.get("pid", pid),
+                "window_id": structured.get("window_id", window_id),
+                "window_title": structured.get("window_title"),
+                "snapshot_id": structured.get("snapshot_id"),
+                "ui_tree_revision": structured.get("ui_tree_revision"),
+                "capture_id": structured.get("capture_id"),
+                "coordinate_mode": coord_mode,
+                "image_size": (
+                    {"width": scaled.width, "height": scaled.height}
+                    if scaled is not None
+                    else None
+                ),
+                "truncated": structured.get("truncated"),
+                "degraded_reason": structured.get("degraded_reason"),
+                "tree_markdown": structured.get("tree_markdown")
+                or resp.get("text", ""),
+            }
+            content: list[ContentBlock] = [
+                mcp.types.TextContent(type="text", text=_to_json(summary))
+            ]
+            if scaled is not None:
+                content.append(
+                    mcp.types.ImageContent(
+                        type="image",
+                        data=scaled.base64_data,
+                        mimeType=scaled.mime_type,
+                    )
+                )
+            self.state.audit.record(
+                phase="submit",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=target_label or "Desktop",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=True,
+            )
+            return mcp.types.CallToolResult(content=content)
+        except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
+            logger.warning("cu_observe failed: %s", exc)
+            err_msg = _format_driver_error(self.state, exc)
+            self.state.audit.record(
+                phase="error",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=target_label or "Desktop",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=False,
+                error=err_msg,
+            )
+            return err_msg
+
+
+@dataclass
+class CuClickTool(FunctionTool):
+    state: DesktopToolState = field(kw_only=True, repr=False)
+    name: str = "cu_click"
+    description: str = (
+        "Click an Accessibility element_token (preferred, background-safe) or pixel coordinates (x, y) "
+        "in a window or desktop."
+    )
+    execution_timeout: int | None = 180
+    parameters: dict = field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "element_token": {
+                    "type": "string",
+                    "description": "Element handle <snapshot_id>:<row> from cu_observe.",
+                },
+                "pid": {"type": "integer", "description": "Target process ID."},
+                "window_id": {"type": "integer", "description": "Target window ID."},
+                "app_name": {"type": "string", "description": "Optional app name."},
+                "x": {
+                    "type": "number",
+                    "description": "X coordinate in observed screenshot.",
+                },
+                "y": {
+                    "type": "number",
+                    "description": "Y coordinate in observed screenshot.",
+                },
+                "button": {
+                    "type": "string",
+                    "enum": ["left", "right", "middle"],
+                    "default": "left",
+                },
+                "clicks": {"type": "integer", "default": 1, "minimum": 1, "maximum": 3},
+                "modifiers": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional modifiers: cmd, shift, option, ctrl.",
+                },
+                "delivery_mode": {
+                    "type": "string",
+                    "enum": ["background", "foreground"],
+                    "default": "background",
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["window", "desktop"],
+                    "default": "window",
+                },
+            },
+        }
+    )
+
+    async def call(
+        self,
+        context: ContextWrapper[AstrAgentContext],
+        element_token: str | None = None,
+        pid: int | None = None,
+        window_id: int | None = None,
+        app_name: str | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        button: str = "left",
+        clicks: int = 1,
+        modifiers: list[str] | None = None,
+        delivery_mode: str = "background",
+        scope: str = "window",
+    ) -> ToolExecResult:
+        if not element_token and (x is None or y is None):
+            return "error: Provide either `element_token` or both `x` and `y`."
+        is_desktop = scope == "desktop" or (not element_token and pid is None)
+        args = {
+            "element_token": element_token,
+            "pid": pid,
+            "window_id": window_id,
+            "x": x,
+            "y": y,
+            "button": button,
+            "clicks": clicks,
+            "delivery_mode": delivery_mode,
+            "scope": scope,
+        }
+        target_label, err = await _preflight_and_authorize(
+            self.state,
+            context,
+            tool_name=self.name,
+            args_summary=args,
+            app_name=app_name,
+            pid=pid,
+            window_id=window_id,
+            element_token=element_token,
+            is_desktop_wide=is_desktop,
+        )
+        if err:
+            return err
+
+        umo = context.context.event.unified_msg_origin
+        actor = str(context.context.event.get_sender_id() or "unknown")
+        mapped_x, mapped_y, capture_id = _resolve_mapped_xy(
+            self.state,
+            umo=umo,
+            scope=scope,
+            pid=pid,
+            window_id=window_id,
+            x=x,
+            y=y,
+        )
+        started = time.monotonic()
+        try:
+            resp = await self.state.driver.click(
+                pid=pid,
+                window_id=window_id,
+                element_token=element_token,
+                x=mapped_x,
+                y=mapped_y,
+                button=button,
+                clicks=clicks,
+                modifiers=modifiers,
+                delivery_mode=delivery_mode,
+                capture_id=capture_id if mapped_x is not None else None,
+                scope=scope,
+            )
+            self.state.audit.record(
+                phase="submit",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=target_label or "Desktop",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=True,
+            )
+            return _to_json(
+                {
+                    "ok": True,
+                    "result": resp.get("structured") or resp.get("text"),
+                }
+            )
+        except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
+            err_msg = _format_driver_error(self.state, exc)
+            self.state.audit.record(
+                phase="error",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=target_label or "Desktop",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=False,
+                error=err_msg,
+            )
+            return err_msg
+
+
+@dataclass
+class CuTypeTool(FunctionTool):
+    state: DesktopToolState = field(kw_only=True, repr=False)
+    name: str = "cu_type"
+    description: str = (
+        "Insert text or press a key/hotkey in a target element or window."
+    )
+    execution_timeout: int | None = 180
+    parameters: dict = field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Text to insert/type."},
+                "key": {
+                    "type": "string",
+                    "description": "Single key to press (e.g. return, escape, tab).",
+                },
+                "keys": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Hotkey chord, modifiers first (e.g. ['cmd', 'c']).",
+                },
+                "modifiers": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Modifiers for single key press.",
+                },
+                "element_token": {
+                    "type": "string",
+                    "description": "Target AX element token.",
+                },
+                "pid": {"type": "integer", "description": "Target process ID."},
+                "window_id": {"type": "integer", "description": "Target window ID."},
+                "app_name": {"type": "string", "description": "Optional app name."},
+                "x": {
+                    "type": "number",
+                    "description": "Optional X coordinate to focus before typing.",
+                },
+                "y": {
+                    "type": "number",
+                    "description": "Optional Y coordinate to focus before typing.",
+                },
+                "delivery_mode": {
+                    "type": "string",
+                    "enum": ["background", "foreground"],
+                    "default": "background",
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["window", "desktop"],
+                    "default": "window",
+                },
+            },
+        }
+    )
+
+    async def call(
+        self,
+        context: ContextWrapper[AstrAgentContext],
+        text: str | None = None,
+        key: str | None = None,
+        keys: list[str] | None = None,
+        modifiers: list[str] | None = None,
+        element_token: str | None = None,
+        pid: int | None = None,
+        window_id: int | None = None,
+        app_name: str | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        delivery_mode: str = "background",
+        scope: str = "window",
+    ) -> ToolExecResult:
+        if text is None and key is None and not keys:
+            return "error: Provide `text`, `key`, or `keys`."
+        is_desktop = scope == "desktop" or (not element_token and pid is None)
+        args = {
+            "text": text,
+            "key": key,
+            "keys": keys,
+            "modifiers": modifiers,
+            "element_token": element_token,
+            "pid": pid,
+            "window_id": window_id,
+            "delivery_mode": delivery_mode,
+            "scope": scope,
+        }
+        target_label, err = await _preflight_and_authorize(
+            self.state,
+            context,
+            tool_name=self.name,
+            args_summary=args,
+            app_name=app_name,
+            pid=pid,
+            window_id=window_id,
+            element_token=element_token,
+            is_desktop_wide=is_desktop,
+        )
+        if err:
+            return err
+
+        umo = context.context.event.unified_msg_origin
+        actor = str(context.context.event.get_sender_id() or "unknown")
+        mapped_x, mapped_y, _ = _resolve_mapped_xy(
+            self.state,
+            umo=umo,
+            scope=scope,
+            pid=pid,
+            window_id=window_id,
+            x=x,
+            y=y,
+        )
+        started = time.monotonic()
+        try:
+            results: list[Any] = []
+            if text is not None:
+                resp = await self.state.driver.type_text(
+                    text=text,
+                    pid=pid,
+                    window_id=window_id,
+                    element_token=element_token,
+                    x=mapped_x,
+                    y=mapped_y,
+                    delivery_mode=delivery_mode,
+                    scope=scope,
+                )
+                results.append(resp.get("structured") or resp.get("text"))
+            if key is not None or keys:
+                resp = await self.state.driver.press_key(
+                    key=key,
+                    keys=keys,
+                    modifiers=modifiers,
+                    pid=pid,
+                    window_id=window_id,
+                    element_token=element_token,
+                    x=mapped_x if text is None else None,
+                    y=mapped_y if text is None else None,
+                    delivery_mode=delivery_mode,
+                    scope=scope,
+                )
+                results.append(resp.get("structured") or resp.get("text"))
+            self.state.audit.record(
+                phase="submit",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=target_label or "Desktop",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=True,
+            )
+            return _to_json({"ok": True, "results": results})
+        except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
+            err_msg = _format_driver_error(self.state, exc)
+            self.state.audit.record(
+                phase="error",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=target_label or "Desktop",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=False,
+                error=err_msg,
+            )
+            return err_msg
+
+
+@dataclass
+class CuScrollDragTool(FunctionTool):
+    state: DesktopToolState = field(kw_only=True, repr=False)
+    name: str = "cu_scroll_drag"
+    description: str = "Scroll a window/element or perform a mouse drag gesture."
+    execution_timeout: int | None = 180
+    parameters: dict = field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["scroll", "drag"],
+                    "default": "scroll",
+                },
+                "direction": {
+                    "type": "string",
+                    "enum": ["up", "down", "left", "right"],
+                    "description": "Scroll direction when action='scroll'.",
+                },
+                "amount": {
+                    "type": "integer",
+                    "default": 3,
+                    "minimum": 1,
+                    "maximum": 50,
+                },
+                "by": {"type": "string", "enum": ["line", "page"], "default": "line"},
+                "element_token": {"type": "string"},
+                "pid": {"type": "integer"},
+                "window_id": {"type": "integer"},
+                "app_name": {"type": "string"},
+                "x": {"type": "number", "description": "Optional scroll X coordinate."},
+                "y": {"type": "number", "description": "Optional scroll Y coordinate."},
+                "from_x": {"type": "number", "description": "Drag start X."},
+                "from_y": {"type": "number", "description": "Drag start Y."},
+                "to_x": {"type": "number", "description": "Drag end X."},
+                "to_y": {"type": "number", "description": "Drag end Y."},
+                "delivery_mode": {
+                    "type": "string",
+                    "enum": ["background", "foreground"],
+                    "default": "background",
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["window", "desktop"],
+                    "default": "window",
+                },
+            },
+        }
+    )
+
+    async def call(
+        self,
+        context: ContextWrapper[AstrAgentContext],
+        action: str = "scroll",
+        direction: str = "down",
+        amount: int = 3,
+        by: str = "line",
+        element_token: str | None = None,
+        pid: int | None = None,
+        window_id: int | None = None,
+        app_name: str | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        from_x: float | None = None,
+        from_y: float | None = None,
+        to_x: float | None = None,
+        to_y: float | None = None,
+        delivery_mode: str = "background",
+        scope: str = "window",
+    ) -> ToolExecResult:
+        if action == "drag" and None in (from_x, from_y, to_x, to_y):
+            return "error: `drag` requires `from_x`, `from_y`, `to_x`, and `to_y`."
+        is_desktop = scope == "desktop" or (not element_token and pid is None)
+        args = {
+            "action": action,
+            "direction": direction if action == "scroll" else None,
+            "amount": amount if action == "scroll" else None,
+            "pid": pid,
+            "window_id": window_id,
+            "scope": scope,
+        }
+        target_label, err = await _preflight_and_authorize(
+            self.state,
+            context,
+            tool_name=self.name,
+            args_summary=args,
+            app_name=app_name,
+            pid=pid,
+            window_id=window_id,
+            element_token=element_token,
+            is_desktop_wide=is_desktop,
+        )
+        if err:
+            return err
+
+        umo = context.context.event.unified_msg_origin
+        actor = str(context.context.event.get_sender_id() or "unknown")
+        started = time.monotonic()
+        try:
+            if action == "drag":
+                assert (
+                    from_x is not None
+                    and from_y is not None
+                    and to_x is not None
+                    and to_y is not None
+                )
+                sx, sy, _ = _resolve_mapped_xy(
+                    self.state,
+                    umo=umo,
+                    scope=scope,
+                    pid=pid,
+                    window_id=window_id,
+                    x=from_x,
+                    y=from_y,
+                )
+                ex, ey, _ = _resolve_mapped_xy(
+                    self.state,
+                    umo=umo,
+                    scope=scope,
+                    pid=pid,
+                    window_id=window_id,
+                    x=to_x,
+                    y=to_y,
+                )
+                resp = await self.state.driver.drag(
+                    from_x=float(sx or 0.0),
+                    from_y=float(sy or 0.0),
+                    to_x=float(ex or 0.0),
+                    to_y=float(ey or 0.0),
+                    pid=pid,
+                    window_id=window_id,
+                    delivery_mode=delivery_mode,
+                    scope=scope,
+                )
+            else:
+                mx, my, _ = _resolve_mapped_xy(
+                    self.state,
+                    umo=umo,
+                    scope=scope,
+                    pid=pid,
+                    window_id=window_id,
+                    x=x,
+                    y=y,
+                )
+                resp = await self.state.driver.scroll(
+                    direction=direction,
+                    amount=amount,
+                    by=by,
+                    pid=pid,
+                    window_id=window_id,
+                    element_token=element_token,
+                    x=mx,
+                    y=my,
+                    delivery_mode=delivery_mode,
+                    scope=scope,
+                )
+            self.state.audit.record(
+                phase="submit",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=target_label or "Desktop",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=True,
+            )
+            return _to_json(
+                {"ok": True, "result": resp.get("structured") or resp.get("text")}
+            )
+        except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
+            err_msg = _format_driver_error(self.state, exc)
+            self.state.audit.record(
+                phase="error",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=target_label or "Desktop",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=False,
+                error=err_msg,
+            )
+            return err_msg
+
+
+@dataclass
+class CuWindowActionTool(FunctionTool):
+    state: DesktopToolState = field(kw_only=True, repr=False)
+    name: str = "cu_window_action"
+    description: str = (
+        "Launch an application in the background or wait briefly for UI transitions."
+    )
+    execution_timeout: int | None = 180
+    parameters: dict = field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["launch_app", "wait"],
+                    "default": "wait",
+                },
+                "app_name": {
+                    "type": "string",
+                    "description": "App display name (e.g. Calculator).",
+                },
+                "bundle_id": {
+                    "type": "string",
+                    "description": "Optional macOS bundle ID.",
+                },
+                "wait_ms": {
+                    "type": "integer",
+                    "default": 1000,
+                    "minimum": 100,
+                    "maximum": 15000,
+                },
+            },
+            "required": ["action"],
+        }
+    )
+
+    async def call(
+        self,
+        context: ContextWrapper[AstrAgentContext],
+        action: str = "wait",
+        app_name: str | None = None,
+        bundle_id: str | None = None,
+        wait_ms: int = 1000,
+    ) -> ToolExecResult:
+        if action == "launch_app" and not app_name and not bundle_id:
+            return "error: `launch_app` requires `app_name` or `bundle_id`."
+        args = {
+            "action": action,
+            "app_name": app_name,
+            "bundle_id": bundle_id,
+            "wait_ms": wait_ms if action == "wait" else None,
+        }
+        target_label, err = await _preflight_and_authorize(
+            self.state,
+            context,
+            tool_name=self.name,
+            args_summary=args,
+            app_name=app_name or bundle_id,
+            skip_app_gate=(action == "wait"),
+        )
+        if err:
+            return err
+
+        umo = context.context.event.unified_msg_origin
+        actor = str(context.context.event.get_sender_id() or "unknown")
+        started = time.monotonic()
+        try:
+            if action == "wait":
+                bounded = max(100, min(15000, int(wait_ms)))
+                await asyncio.sleep(bounded / 1000.0)
+                return _to_json({"ok": True, "waited_ms": bounded})
+
+            resp = await self.state.driver.launch_app(
+                name=app_name, bundle_id=bundle_id
+            )
+            structured = resp.get("structured") or {}
+            windows = structured.get("windows") or []
+            if isinstance(windows, list):
+                self.state.remember_windows(windows)
+            self.state.audit.record(
+                phase="submit",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=target_label or app_name or bundle_id or "App",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=True,
+            )
+            return _to_json({"ok": True, "result": structured or resp.get("text")})
+        except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
+            err_msg = _format_driver_error(self.state, exc)
+            self.state.audit.record(
+                phase="error",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app=target_label or "App",
+                args_summary=args,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=False,
+                error=err_msg,
+            )
+            return err_msg
