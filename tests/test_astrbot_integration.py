@@ -1,0 +1,316 @@
+"""Integration tests running against the real AstrBot codebase."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import yaml
+from PIL import Image
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+if str(PLUGIN_ROOT.parent) not in sys.path:
+    sys.path.insert(0, str(PLUGIN_ROOT.parent))
+
+from astrbot.api import AstrBotConfig
+from astrbot.api.interactive_ui import ViewSpec
+from astrbot.api.star import Context
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.agent.tool import ToolSet
+from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+from astrbot.core.message.components import UIInteraction, ViewContext
+from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+from astrbot.core.platform.message_type import MessageType
+from astrbot.core.platform.platform_metadata import PlatformMetadata
+from astrbot.core.provider.entities import ProviderRequest
+from astrbot.core.provider.func_tool_manager import FunctionToolManager
+from astrbot_plugin_computer_use.main import ComputerUsePlugin
+from astrbot_plugin_computer_use.src.tools import COMPUTER_USE_TOOL_NAMES
+
+
+class _StubDriver:
+    def __init__(self) -> None:
+        self.clicks: list[dict] = []
+
+    async def start(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+    async def health_check(self) -> dict:
+        return {
+            "installed": True,
+            "overall": "ok",
+            "accessibility": True,
+            "screen_recording": True,
+        }
+
+    async def list_windows(self, **kwargs) -> dict:
+        _ = kwargs
+        return {
+            "ok": True,
+            "structured": {
+                "windows": [
+                    {
+                        "app_name": "Notes",
+                        "pid": 123,
+                        "window_id": 456,
+                        "title": "Notes",
+                        "bounds": {"x": 0, "y": 0, "width": 800, "height": 600},
+                        "is_on_screen": True,
+                        "z_index": 1,
+                    }
+                ]
+            },
+        }
+
+    async def observe(self, **kwargs) -> dict:
+        _ = kwargs
+        buf = io.BytesIO()
+        Image.new("RGB", (800, 600), color=(30, 60, 90)).save(buf, format="PNG")
+        return {
+            "ok": True,
+            "text": "[1] Button 'Save'",
+            "images": [
+                {
+                    "base64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                    "mime_type": "image/png",
+                }
+            ],
+            "structured": {
+                "app_name": "Notes",
+                "pid": 123,
+                "window_id": 456,
+                "snapshot_id": "s00000001",
+                "capture_id": "cap_1",
+                "tree_markdown": "[1] Button 'Save'",
+            },
+        }
+
+    async def click(self, **kwargs) -> dict:
+        self.clicks.append(kwargs)
+        return {"ok": True, "structured": {"clicked": True}}
+
+    async def type_text(self, **kwargs) -> dict:
+        _ = kwargs
+        return {"ok": True, "structured": {"typed": True}}
+
+    async def press_key(self, **kwargs) -> dict:
+        _ = kwargs
+        return {"ok": True, "structured": {"pressed": True}}
+
+    async def scroll(self, **kwargs) -> dict:
+        _ = kwargs
+        return {"ok": True, "structured": {"scrolled": True}}
+
+    async def drag(self, **kwargs) -> dict:
+        _ = kwargs
+        return {"ok": True, "structured": {"dragged": True}}
+
+    async def launch_app(self, **kwargs) -> dict:
+        _ = kwargs
+        return {"ok": True, "structured": {"pid": 123}}
+
+
+class _DummyContext(Context):
+    def __init__(self, tmp_dir: Path) -> None:
+        self._tool_mgr = FunctionToolManager()
+        self._web_apis: list[tuple] = []
+        self._config = {"language": "zh-CN"}
+        self._tmp_dir = tmp_dir
+        self.provider_manager = SimpleNamespace(llm_tools=self._tool_mgr)
+
+    def add_llm_tools(self, *tools) -> None:
+        for tool in tools:
+            self._tool_mgr.func_list.append(tool)
+
+    def unregister_llm_tool(self, name: str) -> None:
+        self._tool_mgr.remove_func(name)
+
+    def register_web_api(self, route, handler, methods, desc) -> None:
+        self._web_apis.append((route, handler, methods, desc))
+
+    def get_config(self, umo: str | None = None) -> dict:
+        _ = umo
+        return self._config
+
+
+class _DummyEvent(AstrMessageEvent):
+    def __init__(
+        self,
+        *,
+        platform_name: str = "webchat",
+        role: str = "admin",
+        sender_id: str = "astrbot",
+        session_id: str = "webchat!astrbot!sess1",
+    ) -> None:
+        abm = AstrBotMessage()
+        abm.sender = MessageMember(sender_id, sender_id)
+        abm.type = MessageType.FRIEND_MESSAGE
+        abm.message = []
+        abm.message_id = "msg1"
+        abm.self_id = platform_name
+        abm.session_id = session_id
+        meta = PlatformMetadata(
+            name=platform_name,
+            description=platform_name,
+            id=platform_name,
+            support_ui_interaction=(platform_name == "webchat"),
+        )
+        super().__init__(
+            message_str="",
+            message_obj=abm,
+            platform_meta=meta,
+            session_id=session_id,
+        )
+        self.role = role
+        self.sent: list = []
+
+    async def send(self, message) -> None:
+        self.sent.append(message)
+
+
+class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
+    def test_metadata_view_spec_is_valid(self) -> None:
+        raw = yaml.safe_load(
+            (PLUGIN_ROOT / "metadata.yaml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(raw["name"], "astrbot_plugin_computer_use")
+        specs = [ViewSpec.model_validate(item) for item in raw["views"]]
+        self.assertEqual(specs[0].name, "approval_card")
+        self.assertEqual(specs[0].target, "chat_message")
+        self.assertEqual(specs[0].actions, ["approve_once", "approve_app", "deny"])
+        self.assertTrue((PLUGIN_ROOT / specs[0].entry).is_file())
+
+    async def test_tool_filtering_and_mid_turn_approval_wakeup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = _DummyContext(Path(tmp))
+            schema = json.loads(
+                (PLUGIN_ROOT / "_conf_schema.json").read_text(encoding="utf-8")
+            )
+            cfg = AstrBotConfig(
+                config_path=str(Path(tmp) / "plugin_config.json"),
+                schema=schema,
+            )
+            cfg.update(
+                {
+                    "enabled": True,
+                    "require_app_approval": True,
+                    "approval_timeout_seconds": 10,
+                    "send_screenshot_to_chat": False,
+                    "model_profile": "deepseek",
+                    "coordinate_mode": "auto",
+                }
+            )
+            plugin = ComputerUsePlugin(ctx, cfg)
+            stub_driver = _StubDriver()
+            plugin.driver = stub_driver  # type: ignore[assignment]
+            plugin.tool_state.driver = stub_driver  # type: ignore[assignment]
+
+            emitted_cards: list[tuple[str, object]] = []
+
+            async def fake_emit(event, module_name, view_result):
+                _ = event
+                emitted_cards.append((module_name, view_result))
+
+            plugin.approval._emit_view_fn = fake_emit
+
+            try:
+                # 1. All 6 tools registered
+                registered = {t.name for t in ctx._tool_mgr.func_list}
+                self.assertEqual(registered, set(COMPUTER_USE_TOOL_NAMES))
+
+                # 2. Non-webchat / inactive lease strips tools in on_llm_request
+                toolset = ToolSet()
+                for t in ctx._tool_mgr.func_list:
+                    toolset.add_tool(t)
+
+                qq_req = ProviderRequest(prompt="hi", func_tool=toolset)
+                await plugin.filter_tools_and_inject_prompt(
+                    _DummyEvent(platform_name="aiocqhttp"), qq_req
+                )
+                self.assertTrue(qq_req.func_tool.empty())
+
+                # 3. Grant lease in WebChat -> prompt injected and tools preserved
+                web_event = _DummyEvent(platform_name="webchat", role="admin")
+                plugin.policy.grant_lease(web_event.unified_msg_origin, minutes=5)
+                web_req = ProviderRequest(prompt="open notes", func_tool=toolset)
+                await plugin.filter_tools_and_inject_prompt(web_event, web_req)
+                self.assertIn("<local_computer_use>", web_req.system_prompt)
+                self.assertFalse(web_req.func_tool.empty())
+
+                # 4. Run cu_click on untrusted app -> emits approval_card and suspends until UIInteraction
+                click_tool = next(t for t in plugin._tools if t.name == "cu_click")
+                run_ctx = ContextWrapper(
+                    context=AstrAgentContext(context=ctx, event=web_event)
+                )
+                click_task = asyncio.create_task(
+                    click_tool.call(
+                        run_ctx,
+                        pid=123,
+                        window_id=456,
+                        app_name="Notes",
+                        x=100,
+                        y=200,
+                    )
+                )
+                await asyncio.sleep(0)
+                self.assertEqual(len(emitted_cards), 1)
+                card = emitted_cards[0][1]
+                approval_id = card.data["approval_id"]  # type: ignore[attr-defined]
+
+                # Simulate WebChat user clicking "Trust app in session"
+                ui_event = _DummyEvent(platform_name="webchat", role="admin")
+                ui_event.message_obj.message = [
+                    UIInteraction(
+                        action_id="approve_app",
+                        interaction_id="int_1",
+                        data={"approval_id": approval_id},
+                        view=ViewContext(
+                            id="view_1",
+                            name="approval_card",
+                            version=1,
+                            revision=1,
+                            data=card.data,  # type: ignore[attr-defined]
+                        ),
+                    )
+                ]
+                updates = []
+                async for res in plugin.handle_approval_action(ui_event):
+                    updates.append(res)
+                self.assertEqual(len(updates), 1)
+                self.assertEqual(updates[0].data["status"], "approved_app")
+
+                click_result = await click_task
+                self.assertIn('"ok": true', str(click_result))
+                self.assertEqual(len(stub_driver.clicks), 1)
+
+                # 5. Subsequent observe on trusted app runs immediately and records snapshot_apps
+                observe_tool = next(t for t in plugin._tools if t.name == "cu_observe")
+                obs_result = await observe_tool.call(run_ctx, pid=123, window_id=456)
+                self.assertEqual(len(emitted_cards), 1)
+                self.assertEqual(len(obs_result.content), 2)
+                self.assertEqual(obs_result.content[1].type, "image")
+                self.assertEqual(
+                    plugin.tool_state.snapshot_apps.get("s00000001"), "Notes"
+                )
+
+                # 6. Subsequent click using element_token resolves Notes via snapshot_apps without re-prompting
+                token_click_result = await click_tool.call(
+                    run_ctx,
+                    element_token="s00000001:1",
+                )
+                self.assertIn('"ok": true', str(token_click_result))
+                self.assertEqual(len(emitted_cards), 1)
+                self.assertEqual(len(stub_driver.clicks), 2)
+            finally:
+                await plugin.terminate()
