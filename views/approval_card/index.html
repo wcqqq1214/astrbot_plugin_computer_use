@@ -143,13 +143,16 @@
   const btnDeny = document.getElementById("btn-deny");
   const buttons = [btnOnce, btnApp, btnDeny];
 
-  let currentApprovalId = "";
+  let fullAccess = false;
 
   function setStatusBadge(status) {
     statusEl.className = "badge";
     if (status === "pending") {
       statusEl.classList.add("pending");
       statusEl.textContent = bridge.t("approval.status_pending", "Waiting for approval");
+    } else if (status === "confirmed_full_access") {
+      statusEl.classList.add("approved");
+      statusEl.textContent = bridge.t("approval.status_confirmed_full", "Confirmed");
     } else if (status === "approved_once") {
       statusEl.classList.add("approved");
       statusEl.textContent = bridge.t("approval.status_approved_once", "Allowed once");
@@ -170,18 +173,25 @@
 
   function render(view) {
     const data = view?.data || {};
-    currentApprovalId = data.approval_id || "";
-    titleEl.textContent = bridge.t("approval.title", "Desktop Action Approval");
+    fullAccess = data.full_access;
+    titleEl.textContent = fullAccess
+      ? bridge.t("approval.full_title", "Enable Full Access for all sessions?")
+      : bridge.t("approval.title", "Desktop Action Approval");
     appLabelEl.textContent = bridge.t("approval.app_label", "Target App");
     toolLabelEl.textContent = bridge.t("approval.tool_label", "Action");
     argsLabelEl.textContent = bridge.t("approval.args_label", "Parameters");
-    btnOnce.textContent = bridge.t("approval.approve_once", "Allow once");
+    btnApp.hidden = fullAccess;
+    btnOnce.textContent = fullAccess
+      ? bridge.t("approval.confirm_full", "Save and enable Full Access")
+      : bridge.t("approval.approve_once", "Allow once");
     btnApp.textContent = bridge.t("approval.approve_app", "Trust app in session");
     btnDeny.textContent = bridge.t("approval.deny", "Deny");
 
     appValueEl.textContent = data.app_name || "-";
     toolValueEl.textContent = data.tool_name || "-";
-    argsValueEl.textContent = data.args_summary || "{}";
+    argsValueEl.textContent = fullAccess
+      ? bridge.t("approval.full_scope", "All sessions skip app approvals until you change this setting, even after restart.")
+      : data.args_summary || "{}";
 
     const status = data.status || "pending";
     setStatusBadge(status);
@@ -195,16 +205,15 @@
   }
 
   async function submit(actionId) {
-    if (!currentApprovalId) return;
     buttons.forEach((btn) => { btn.disabled = true; });
     try {
-      await bridge.view.action(actionId, { approval_id: currentApprovalId });
+      await bridge.view.action(actionId);
     } catch (error) {
       hintEl.textContent = error?.message || "Action failed.";
     }
   }
 
-  btnOnce.addEventListener("click", () => submit("approve_once"));
+  btnOnce.addEventListener("click", () => submit(fullAccess ? "confirm_full_access" : "approve_once"));
   btnApp.addEventListener("click", () => submit("approve_app"));
   btnDeny.addEventListener("click", () => submit("deny"));
 

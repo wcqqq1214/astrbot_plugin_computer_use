@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
 
 from astrbot.api.star import Context
 from astrbot.api.web import json_response, request
 from astrbot.core.workspace import API_KEY_USERNAME_PREFIX
 
-from .approval import ApprovalManager
-from .audit import AuditLogger
-from .driver.base import DesktopDriver, DriverError
-from .policy import PolicyEngine
+from .driver.base import DriverError
+from .tools import DesktopToolState
 
 
 def _unauthorized_error() -> str | None:
@@ -35,25 +32,17 @@ def _resolve_admins(context: Context) -> list[str]:
     return [str(item).strip() for item in raw_admins if str(item).strip()]
 
 
-def register_routes(
-    context: Context,
-    *,
-    policy: PolicyEngine,
-    approval: ApprovalManager,
-    audit: AuditLogger,
-    driver: DesktopDriver,
-    config_getter: Callable[[], dict[str, Any]] | None = None,
-    mode_setter: Callable[[str], str] | None = None,
-) -> None:
-    """Register status, mode toggle, and emergency-stop Web API endpoints."""
+def register_routes(context: Context, state: DesktopToolState) -> None:
+    """Register desktop control endpoints sharing the tool session state."""
+    policy = state.policy
+    audit = state.audit
 
     async def handle_status() -> Any:
         if err := _unauthorized_error():
             return json_response({"status": "error", "message": err}, status_code=403)
-        if config_getter is not None:
-            policy.update_config(config_getter())
+        policy.update_config(state.config_getter())
         try:
-            driver_health = await driver.health_check()
+            driver_health = await state.driver.health_check()
         except (DriverError, OSError, RuntimeError, ValueError) as exc:
             driver_health = {"installed": True, "overall": "error", "error": str(exc)}
         username = str(request.username or "")
@@ -61,15 +50,19 @@ def register_routes(
         driver_installed = bool(driver_health.get("installed"))
         permissions_ok = (
             driver_installed
-            and driver_health.get("accessibility") is not False
-            and driver_health.get("screen_recording") is not False
+            and driver_health.get("accessibility") is True
+            and driver_health.get("screen_recording") is True
         )
         issues: list[str] = []
         if not is_admin:
             issues.append("admin_only")
         if not policy.enabled:
             issues.append("plugin_disabled")
-        if not driver_installed:
+        if driver_health.get("overall") == "stopped":
+            issues.append("stopped")
+        elif driver_health.get("overall") == "error":
+            issues.append("driver_error")
+        elif not driver_installed:
             issues.append("driver_missing")
         elif not permissions_ok:
             issues.append("permissions_missing")
@@ -86,7 +79,7 @@ def register_routes(
                     "ready": not issues,
                     "issues": issues,
                 },
-                "pending_approvals": approval.pending_count,
+                "pending_approvals": state.approval.pending_count,
                 "driver": driver_health,
                 "recent_audit": audit.recent(20),
             }
@@ -106,10 +99,10 @@ def register_routes(
                 {"status": "error", "message": "invalid_mode"}, status_code=400
             )
         try:
-            resolved = (
-                mode_setter(mode)
-                if mode_setter is not None
-                else policy.set_permission_mode(mode)
+            resolved = state.mode_setter(mode)
+        except OSError as exc:
+            return json_response(
+                {"status": "error", "message": str(exc)}, status_code=500
             )
         except ValueError:
             return json_response(
@@ -135,9 +128,7 @@ def register_routes(
     async def handle_stop() -> Any:
         if err := _unauthorized_error():
             return json_response({"status": "error", "message": err}, status_code=403)
-        cleared_sessions = policy.clear_all()
-        cancelled = approval.cancel_all()
-        await driver.close()
+        cleared_sessions, cancelled = await state.stop()
         audit.record(
             phase="stop",
             umo="webui",
@@ -154,6 +145,20 @@ def register_routes(
                 "cancelled_approvals": cancelled,
             }
         )
+
+    async def handle_resume() -> Any:
+        if err := _unauthorized_error():
+            return json_response({"status": "error", "message": err}, status_code=403)
+        state.driver.stopped = False
+        audit.record(
+            phase="resume",
+            umo="webui",
+            actor=str(request.username),
+            tool="web_api.resume",
+            app="System",
+            ok=True,
+        )
+        return json_response({"status": "ok"})
 
     context.register_web_api(
         "/astrbot_plugin_computer_use/status",
@@ -172,4 +177,10 @@ def register_routes(
         handle_stop,
         ["POST"],
         "Emergency stop for all Computer Use sessions and cua-driver",
+    )
+    context.register_web_api(
+        "/astrbot_plugin_computer_use/resume",
+        handle_resume,
+        ["POST"],
+        "Resume desktop control after an emergency stop",
     )

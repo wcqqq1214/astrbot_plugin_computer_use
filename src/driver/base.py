@@ -16,6 +16,16 @@ class DriverError(RuntimeError):
 class DesktopDriver(Protocol):
     """Protocol implemented by desktop automation backends (e.g. CuaDriver)."""
 
+    stopped: bool
+
+    async def stop(self) -> None:
+        """Suspend desktop operations and close the transport."""
+        ...
+
+    async def list_apps(self) -> list[dict[str, Any]]:
+        """List installed applications and their bundle identifiers."""
+        ...
+
     async def start(self) -> None:
         """Ensure the driver transport is connected and initialized."""
         ...

@@ -26,6 +26,7 @@ views:
     actions:
       - approve_once
       - approve_app
+      - confirm_full_access
       - deny
   - name: error_card
     target: chat_message

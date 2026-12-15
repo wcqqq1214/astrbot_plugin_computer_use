@@ -68,7 +68,7 @@
     border-color: #d97706;
     background: rgba(217, 119, 6, 0.1);
   }
-  .setup-card {
+  .setup-card:not([hidden]) {
     border-color: rgba(217, 119, 6, 0.45);
     background: rgba(217, 119, 6, 0.08);
     display: flex;
@@ -194,6 +194,8 @@
   const statusGrid = document.getElementById("status-grid");
   const auditList = document.getElementById("audit-list");
 
+  let stopped = false;
+
   function applyTexts() {
     document.getElementById("page-title").textContent = bridge.t("pages.control.title", "Desktop Computer Use");
     document.getElementById("page-desc").textContent = bridge.t("pages.control.description", "Switch permission modes, inspect driver status, or stop active sessions.");
@@ -202,7 +204,9 @@
     document.getElementById("driver-heading").textContent = bridge.t("control.driver_heading", "Driver & Policy Status");
     document.getElementById("audit-heading").textContent = bridge.t("control.audit_heading", "Recent Audit Trail");
     btnRefresh.textContent = bridge.t("control.refresh", "Refresh");
-    btnStop.textContent = bridge.t("control.stop", "Emergency Stop");
+    btnStop.textContent = stopped
+      ? bridge.t("control.resume", "Resume desktop control")
+      : bridge.t("control.stop", "Emergency Stop");
     btnApproval.textContent = bridge.t("control.mode_approval", "Approval Mode");
     btnFull.textContent = bridge.t("control.mode_full", "Full Access");
   }
@@ -214,15 +218,19 @@
     const mode = policy.permission_mode || "approval";
     const isFull = mode === "full_access";
 
+    stopped = driver.overall === "stopped";
+    applyTexts();
     const issues = Array.isArray(setup.issues) ? setup.issues : [];
     setupSteps.innerHTML = "";
     if (issues.length) {
-      const hasError = issues.includes("driver_missing") || issues.includes("permissions_missing");
+      const hasError = issues.includes("driver_missing") || issues.includes("driver_error") || issues.includes("permissions_missing");
       setupCard.className = hasError ? "card setup-card is-error" : "card setup-card";
       setupTitle.textContent = bridge.t("control.setup_title", "Setup Required Before Using Computer Use");
       setupSummary.textContent = bridge.t("control.setup_summary", "Complete the items below before sending desktop tasks in WebChat:");
       const user = setup.username || "astrbot";
       const issueTextMap = {
+        stopped: bridge.t("control.issue_stopped", "Desktop control is paused for all sessions. Select Resume desktop control to continue."),
+        driver_error: driver.error || bridge.t("control.issue_error", "The driver health check failed. Check cua-driver and refresh."),
         admin_only: bridge
           .t("control.issue_admin", `Add "${user}" under Config → Access Control → Administrators (admins_id) and save.`)
           .replace("{user}", user),
@@ -251,7 +259,7 @@
     const stats = [
       [bridge.t("control.stat_admin", "WebChat Role"), adminRoleLabel],
       [bridge.t("control.stat_enabled", "Master Switch"), String(Boolean(policy.enabled))],
-      [bridge.t("control.stat_driver", "cua-driver"), driver.installed ? `${driver.driver_version || "installed"} (${driver.overall || "ok"})` : "missing"],
+      [bridge.t("control.stat_driver", "cua-driver"), stopped ? "stopped" : driver.installed ? `${driver.driver_version || "installed"} (${driver.overall || "ok"})` : "missing"],
       [bridge.t("control.stat_ax", "Accessibility"), String(Boolean(driver.accessibility))],
       [bridge.t("control.stat_sr", "Screen Recording"), String(Boolean(driver.screen_recording))],
       [bridge.t("control.stat_pending", "Pending Approvals"), String(data?.pending_approvals ?? 0)],
@@ -305,29 +313,35 @@
     try {
       await bridge.apiPost("mode", { mode });
       await refresh();
+    } catch (err) {
+      await refresh();
+      modeBanner.className = "banner warn";
+      modeBanner.textContent = err.message;
     } finally {
       btnApproval.disabled = false;
       btnFull.disabled = false;
     }
   }
 
-  async function emergencyStop() {
+  async function toggleStop() {
     btnStop.disabled = true;
     try {
-      await bridge.apiPost("stop", {});
+      await bridge.apiPost(stopped ? "resume" : "stop", {});
       await refresh();
+    } catch (err) {
+      modeBanner.className = "banner warn";
+      modeBanner.textContent = err.message;
     } finally {
       btnStop.disabled = false;
     }
   }
 
   btnRefresh.addEventListener("click", refresh);
-  btnStop.addEventListener("click", emergencyStop);
+  btnStop.addEventListener("click", toggleStop);
   btnApproval.addEventListener("click", () => setMode("approval"));
   btnFull.addEventListener("click", () => setMode("full_access"));
 
   bridge.ready().then(() => {
-    applyTexts();
     bridge.onContext(applyTexts);
     refresh();
   });

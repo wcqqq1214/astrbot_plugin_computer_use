@@ -12,6 +12,7 @@ from typing import Any, Literal
 ApprovalOutcome = Literal[
     "approve_once",
     "approve_app",
+    "confirm_full_access",
     "deny",
     "timeout",
     "cancelled",
@@ -65,6 +66,7 @@ class ApprovalManager:
         timeout_seconds: int = 60,
         fallback_text: str = "",
         title: str = "Computer Use Approval",
+        full_access: bool = False,
     ) -> ApprovalOutcome:
         """Emit an approval card to WebChat and wait until clicked, timed out, or cancelled."""
         from astrbot.api.interactive_ui import ViewResult
@@ -73,6 +75,7 @@ class ApprovalManager:
         card_data = {
             "approval_id": approval_id,
             "status": "pending",
+            "full_access": full_access,
             "app_name": app_name,
             "tool_name": tool_name,
             "args_summary": json.dumps(args_summary, ensure_ascii=False),
@@ -167,16 +170,21 @@ class ApprovalManager:
         if umo is not None and pending.umo != umo:
             return False, base
 
-        if action_id not in ("approve_once", "approve_app", "deny"):
+        statuses = (
+            {"confirm_full_access": "confirmed_full_access", "deny": "denied"}
+            if pending.card_data["full_access"]
+            else {
+                "approve_once": "approved_once",
+                "approve_app": "approved_app",
+                "deny": "denied",
+            }
+        )
+        if action_id not in statuses:
             return False, base
 
         pending.decision = action_id  # type: ignore[assignment]
         updated = dict(pending.card_data)
-        updated["status"] = (
-            "approved_once"
-            if action_id == "approve_once"
-            else ("approved_app" if action_id == "approve_app" else "denied")
-        )
+        updated["status"] = statuses[action_id]
         updated["resolved_by"] = actor
         pending.card_data = updated
         pending.event.set()

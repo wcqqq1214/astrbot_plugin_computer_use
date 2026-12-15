@@ -67,7 +67,9 @@ Switch anytime using **any of 3 synchronized paths**:
 2. **Plugin Settings**: Change `permission_mode` in plugin configuration.
 3. **Natural Language**: Ask in WebChat to *"Switch to Full Access mode"* or *"Switch back to Approval mode"* (`cu_control(action="set_mode", mode=...)`):
    * Downshifting (`full_access` → `approval`) applies immediately.
-   * Elevating (`approval` → `full_access`) shows a one-click confirmation card in WebChat so prompt injection cannot silently grant Full Access.
+   * Elevating (`approval` → `full_access`) requires **Save and enable Full Access**. The setting applies to all sessions and persists across restarts.
+
+**Emergency Stop** and the WebChat stop command pause desktop control for all sessions, clear session trust and cancel queued actions. Actions already delivered to an app cannot be undone. Select **Resume desktop control** in **Plugin Views → control** to continue. The pause lasts only until the plugin reloads.
 
 ## Natural-language usage
 

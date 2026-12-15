@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import yaml
 from PIL import Image
@@ -39,13 +40,13 @@ from astrbot_plugin_computer_use.src.tools import COMPUTER_USE_TOOL_NAMES
 class _StubDriver:
     def __init__(self) -> None:
         self.clicks: list[dict] = []
-        self.closed = False
+        self.stopped = False
 
     async def start(self) -> None:
         return None
 
-    async def close(self) -> None:
-        self.closed = True
+    async def stop(self) -> None:
+        self.stopped = True
 
     async def health_check(self) -> dict:
         return {
@@ -69,7 +70,9 @@ class _StubDriver:
                         "bounds": {"x": 0, "y": 0, "width": 800, "height": 600},
                         "is_on_screen": True,
                         "z_index": 1,
-                    }
+                    },
+                    {"app_name": "Finder", "pid": 999, "window_id": 888},
+                    {"app_name": "Passwords", "pid": 321, "window_id": 654},
                 ]
             },
         }
@@ -193,7 +196,7 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_name["error_card"].target, "chat_message")
         self.assertEqual(
             by_name["approval_card"].actions,
-            ["approve_once", "approve_app", "deny"],
+            ["approve_once", "approve_app", "confirm_full_access", "deny"],
         )
         for spec in specs:
             self.assertTrue((PLUGIN_ROOT / spec.entry).is_file())
@@ -220,7 +223,6 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
             )
             plugin = ComputerUsePlugin(ctx, cfg)
             stub_driver = _StubDriver()
-            plugin.driver = stub_driver  # type: ignore[assignment]
             plugin.tool_state.driver = stub_driver  # type: ignore[assignment]
 
             emitted_cards: list[tuple[str, object]] = []
@@ -233,13 +235,11 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
 
             async def approve_latest_card(action_id: str, expected_status: str) -> None:
                 card = emitted_cards[-1][1]
-                approval_id = card.data["approval_id"]  # type: ignore[attr-defined]
                 ui_event = _DummyEvent(platform_name="webchat", role="admin")
                 ui_event.message_obj.message = [
                     UIInteraction(
                         action_id=action_id,
                         interaction_id=f"int_{len(emitted_cards)}",
-                        data={"approval_id": approval_id},
                         view=ViewContext(
                             id="view_1",
                             name="approval_card",
@@ -256,7 +256,7 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(updates[0].data["status"], expected_status)
 
             try:
-                # 1. All 7 tools and 3 Web API routes registered
+                # 1. All 7 tools and 4 Web API routes registered
                 registered = {t.name for t in ctx._tool_mgr.func_list}
                 self.assertEqual(registered, set(COMPUTER_USE_TOOL_NAMES))
                 routes = {r[0] for r in ctx._web_apis}
@@ -266,6 +266,7 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                         "/astrbot_plugin_computer_use/status",
                         "/astrbot_plugin_computer_use/mode",
                         "/astrbot_plugin_computer_use/stop",
+                        "/astrbot_plugin_computer_use/resume",
                     },
                 )
 
@@ -328,9 +329,10 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 obs_result = await observe_tool.call(run_ctx, pid=123, window_id=456)
                 self.assertEqual(len(emitted_cards), 1)
                 self.assertEqual(len(obs_result.content), 2)
-                self.assertEqual(
-                    plugin.tool_state.snapshot_apps.get("s00000001"), "Notes"
+                mismatch = await click_tool.call(
+                    run_ctx, element_token="s00000001:1", pid=999, window_id=888
                 )
+                self.assertTrue(mismatch.startswith("error:"))
                 token_click_result = await click_tool.call(
                     run_ctx, element_token="s00000001:1"
                 )
@@ -344,7 +346,14 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 )
                 await asyncio.sleep(0)
                 self.assertEqual(len(emitted_cards), 2)
-                await approve_latest_card("approve_once", "approved_once")
+                card = emitted_cards[-1][1]
+                ok, _ = plugin.approval.resolve(
+                    approval_id=card.data["approval_id"], action_id="approve_once"
+                )
+                self.assertFalse(ok)
+                await approve_latest_card(
+                    "confirm_full_access", "confirmed_full_access"
+                )
                 elevate_res = json.loads(str(await elevate_task))
                 self.assertEqual(elevate_res["permission_mode"], "full_access")
                 self.assertEqual(cfg["permission_mode"], "full_access")
@@ -355,6 +364,19 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertIn('"ok": true', str(finder_click))
                 self.assertEqual(len(emitted_cards), 2)
+
+                self.assertIsNone(stub_driver.clicks[-1]["capture_id"])
+                cfg["coordinate_mode"] = "normalized_1000"
+                unobserved = await click_tool.call(
+                    run_ctx, pid=999, window_id=888, x=500, y=500
+                )
+                self.assertIn("cu_observe", unobserved)
+                cfg["coordinate_mode"] = "auto"
+                blocked = await click_tool.call(
+                    run_ctx, pid=321, window_id=654, app_name="Notes", x=10, y=20
+                )
+                self.assertTrue(blocked.startswith("error:"))
+                self.assertEqual(len(stub_driver.clicks), 3)
 
                 # 8. Downshifting full_access -> approval applies immediately without card
                 down_res = json.loads(
@@ -368,14 +390,47 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cfg["permission_mode"], "approval")
                 self.assertEqual(len(emitted_cards), 2)
 
+                typing = next(t for t in plugin._tools if t.name == "cu_type")
+                pending = asyncio.create_task(
+                    typing.call(run_ctx, pid=999, window_id=888, text="private message")
+                )
+                await asyncio.sleep(0)
+                card = emitted_cards[-1][1]
+                self.assertNotIn(
+                    "private message", card.data["args_summary"] + card.text
+                )
+                await approve_latest_card("approve_once", "approved_once")
+                self.assertTrue(json.loads(await pending)["ok"])
+
                 # 9. Stop resets session and closes driver
                 stop_res = json.loads(
                     str(await control_tool.call(run_ctx, action="stop"))
                 )
                 self.assertTrue(stop_res["ok"])
-                self.assertTrue(stub_driver.closed)
+                self.assertTrue(stub_driver.stopped)
             finally:
                 await plugin.terminate()
+
+    async def test_failed_mode_save_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = _DummyContext(Path(tmp))
+            cfg = AstrBotConfig(
+                config_path=str(Path(tmp) / "plugin.json"),
+                schema=json.loads((PLUGIN_ROOT / "_conf_schema.json").read_text()),
+            )
+            cfg.update(enabled=True, permission_mode="full_access")
+            plugin = ComputerUsePlugin(ctx, cfg)
+            control = next(t for t in plugin._tools if t.name == "cu_control")
+            run = ContextWrapper(
+                context=AstrAgentContext(context=ctx, event=_DummyEvent())
+            )
+            with patch.object(
+                AstrBotConfig, "save_config", side_effect=OSError("disk full")
+            ):
+                result = await control.call(run, action="set_mode", mode="approval")
+            self.assertTrue(result.startswith("error:"))
+            self.assertFalse(plugin.policy.is_full_access)
+            await plugin.terminate()
 
     async def test_webchat_setup_error_card_emitted_when_prerequisites_missing(
         self,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import types
 import unittest
@@ -81,10 +82,11 @@ class CuaDriverTest(unittest.IsolatedAsyncioTestCase):
             await driver.click(element_token="s00000001:1", clicks=2)
             await driver.click(pid=42, window_id=99, x=10, y=20, button="right")
             await driver.press_key(keys=["cmd", "c"], pid=42, window_id=99)
+            await driver.launch_app(name="Calculator")
 
             # Simulate broken pipe recovery on next call
             sessions[0].fail_next = True
-            await driver.launch_app(name="Calculator")
+            await driver.list_windows()
             self.assertEqual(len(sessions), 2)
 
             recorded = [name for s in sessions for name, _ in s.calls]
@@ -93,8 +95,43 @@ class CuaDriverTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("right_click", recorded)
             self.assertIn("hotkey", recorded)
             self.assertIn("launch_app", recorded)
+            self.assertEqual(recorded.count("list_windows"), 2)
+
+            sessions[-1].fail_next = True
+            with self.assertRaises(DriverError):
+                await driver.type_text(text="hello")
+            self.assertEqual(
+                sum(name == "type_text" for s in sessions for name, _ in s.calls), 1
+            )
         finally:
             await driver.close()
+
+    async def test_stop_interrupts_active_and_queued_calls(self) -> None:
+        started = asyncio.Event()
+        calls = []
+
+        class Session:
+            async def call_tool(self, name, arguments):
+                calls.append(name)
+                started.set()
+                await asyncio.Event().wait()
+
+        @contextlib.asynccontextmanager
+        async def factory(_):
+            yield Session()
+
+        driver = CuaDriver(command_getter=lambda: "/bin/sh", session_factory=factory)
+        active = asyncio.create_task(driver.list_windows())
+        await started.wait()
+        queued = asyncio.create_task(driver.click(x=1, y=2))
+        await asyncio.sleep(0)
+        await driver.stop()
+        results = await asyncio.gather(active, queued, return_exceptions=True)
+        self.assertTrue(all(isinstance(r, DriverError) for r in results))
+        self.assertEqual(calls, ["list_windows"])
+        self.assertEqual((await driver.health_check())["overall"], "stopped")
+        with self.assertRaises(DriverError):
+            await driver.start()
 
     async def test_missing_binary_raises_driver_error(self) -> None:
         driver = CuaDriver(command_getter=lambda: "/definitely/missing/cua-driver-xyz")

@@ -121,9 +121,10 @@ class CuaDriver:
         self._command_getter = command_getter or (lambda: None)
         self._session_id = session_id
         self._session_factory = session_factory or _default_session_factory
+        self.stopped = False
         self._lock = asyncio.Lock()
         self._owner_task: asyncio.Task[None] | None = None
-        self._queue: asyncio.Queue[_CallRequest | None] | None = None
+        self._queue: asyncio.Queue[_CallRequest] | None = None
         self._ready_future: asyncio.Future[None] | None = None
 
     def resolve_binary(self) -> str:
@@ -138,24 +139,25 @@ class CuaDriver:
     async def start(self) -> None:
         """Start the dedicated MCP session owner task if not already running."""
         async with self._lock:
-            if self._owner_task is not None and not self._owner_task.done():
-                return
-            binary = self.resolve_binary()
-            loop = asyncio.get_running_loop()
-            queue: asyncio.Queue[_CallRequest | None] = asyncio.Queue()
-            ready_future: asyncio.Future[None] = loop.create_future()
-            self._queue = queue
-            self._ready_future = ready_future
-            self._owner_task = asyncio.create_task(
-                self._run_session_loop(binary, queue, ready_future),
-                name="astrbot_cua_driver_mcp",
-            )
-            await asyncio.shield(ready_future)
+            if self.stopped:
+                raise DriverError(
+                    "stopped", "Resume desktop control in the control panel."
+                )
+            if self._owner_task is None or self._owner_task.done():
+                binary = self.resolve_binary()
+                self._queue = asyncio.Queue()
+                self._ready_future = asyncio.get_running_loop().create_future()
+                self._owner_task = asyncio.create_task(
+                    self._run_session_loop(binary, self._queue, self._ready_future),
+                    name="astrbot_cua_driver_mcp",
+                )
+            ready = self._ready_future
+        await asyncio.shield(ready)
 
     async def _run_session_loop(
         self,
         binary: str,
-        queue: asyncio.Queue[_CallRequest | None],
+        queue: asyncio.Queue[_CallRequest],
         ready_future: asyncio.Future[None],
     ) -> None:
         try:
@@ -164,8 +166,6 @@ class CuaDriver:
                     ready_future.set_result(None)
                 while True:
                     req = await queue.get()
-                    if req is None:
-                        break
                     if req.future.done():
                         continue
                     try:
@@ -175,6 +175,14 @@ class CuaDriver:
                         )
                         if not req.future.done():
                             req.future.set_result(_extract_mcp_payload(raw_result))
+                    except asyncio.CancelledError:
+                        if not req.future.done():
+                            req.future.set_exception(
+                                DriverError(
+                                    "driver_closed", "Desktop action interrupted."
+                                )
+                            )
+                        raise
                     except Exception as exc:  # noqa: BLE001
                         if not req.future.done():
                             req.future.set_exception(exc)
@@ -190,32 +198,33 @@ class CuaDriver:
             )
 
     @staticmethod
-    def _fail_queued(
-        queue: asyncio.Queue[_CallRequest | None], exc: BaseException
-    ) -> None:
+    def _fail_queued(queue: asyncio.Queue[_CallRequest], exc: BaseException) -> None:
         while not queue.empty():
             item = queue.get_nowait()
-            if item is not None and not item.future.done():
+            if not item.future.done():
                 item.future.set_exception(exc)
 
+    async def stop(self) -> None:
+        """Pause all desktop calls until the user resumes from the control panel."""
+        self.stopped = True
+        await self.close()
+
     async def close(self) -> None:
-        """Cleanly shut down the MCP stdio subprocess inside its owner task."""
+        """Interrupt the active call and discard queued work before disconnecting."""
         async with self._lock:
             task = self._owner_task
-            queue = self._queue
+            if task is None:
+                return
             self._owner_task = None
             self._queue = None
+            if self._ready_future and not self._ready_future.done():
+                self._ready_future.set_exception(
+                    DriverError("driver_closed", "Driver startup interrupted.")
+                )
             self._ready_future = None
-            if queue is not None:
-                with contextlib.suppress(Exception):
-                    queue.put_nowait(None)
-            if task is not None and not task.done():
-                try:
-                    await asyncio.wait_for(task, timeout=5.0)
-                except TimeoutError:
-                    task.cancel()
-                    with contextlib.suppress(BaseException):
-                        await task
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
     async def _call_tool(
         self,
@@ -223,9 +232,16 @@ class CuaDriver:
         arguments: dict[str, Any],
         *,
         timeout: float = 30.0,
-        retry_on_broken: bool = True,
     ) -> dict[str, Any]:
-        for attempt in range(2 if retry_on_broken else 1):
+        read_only = tool_name in {
+            "list_apps",
+            "list_windows",
+            "get_window_state",
+            "get_desktop_state",
+            "check_permissions",
+            "health_report",
+        }
+        for attempt in range(2):
             await self.start()
             queue = self._queue
             if queue is None:
@@ -252,11 +268,12 @@ class CuaDriver:
                 raise
             except Exception as exc:
                 await self.close()
-                if attempt == 0 and retry_on_broken:
+                if attempt == 0 and read_only:
                     continue
                 raise DriverError(
                     "driver_call_failed",
-                    f"cua-driver call `{tool_name}` failed: {exc}",
+                    f"cua-driver call `{tool_name}` failed: {exc}."
+                    + ("" if read_only else " Check the desktop before retrying."),
                 ) from exc
         raise DriverError(
             "driver_call_failed", f"cua-driver call `{tool_name}` failed."
@@ -264,6 +281,8 @@ class CuaDriver:
 
     async def health_check(self) -> dict[str, Any]:
         """Query cua-driver permissions and health report."""
+        if self.stopped:
+            return {"overall": "stopped"}
         binary = discover_cua_driver_binary(self._command_getter())
         if not binary:
             return {
@@ -290,6 +309,11 @@ class CuaDriver:
             "checks": report_data.get("checks", []),
             "text": report.get("text", ""),
         }
+
+    async def list_apps(self) -> list[dict[str, Any]]:
+        """Return installed application names and bundle identifiers."""
+        result = await self._call_tool("list_apps", {"session": self._session_id})
+        return result["structured"]["apps"]
 
     async def list_windows(
         self,

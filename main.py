@@ -79,15 +79,7 @@ class ComputerUsePlugin(Star):
             CuWindowActionTool(state=self.tool_state),
         ]
         self.context.add_llm_tools(*self._tools)
-        register_routes(
-            self.context,
-            policy=self.policy,
-            approval=self.approval,
-            audit=self.audit,
-            driver=self.driver,
-            config_getter=lambda: dict(self.config),
-            mode_setter=self.set_permission_mode,
-        )
+        register_routes(self.context, self.tool_state)
 
     def _sync_policy(self) -> None:
         self.policy.update_config(dict(self.config))
@@ -97,12 +89,14 @@ class ComputerUsePlugin(Star):
         self._sync_policy()
         resolved = self.policy.set_permission_mode(mode)
         self.config["permission_mode"] = resolved
-        save_fn = getattr(self.config, "save_config", None)
-        if callable(save_fn):
-            try:
-                save_fn()
-            except (OSError, AttributeError) as exc:
-                logger.warning("Failed to save plugin permission_mode: %s", exc)
+        try:
+            self.config.save_config()
+        except OSError as exc:
+            self.config["permission_mode"] = self.policy.set_permission_mode("approval")
+            raise OSError(
+                "Could not save the permission mode. Approval is active until reload. "
+                "Check the configuration file before restarting."
+            ) from exc
         return resolved
 
     def _is_turn_eligible(self, event: AstrMessageEvent) -> bool:
@@ -195,13 +189,8 @@ class ComputerUsePlugin(Star):
             )
             return
 
-        payload_data = interaction.data if isinstance(interaction.data, dict) else {}
-        view_data = (
-            interaction.view.data if isinstance(interaction.view.data, dict) else {}
-        )
-        approval_id = str(
-            payload_data.get("approval_id") or view_data.get("approval_id") or ""
-        )
+        view_data = interaction.view.data
+        approval_id = str(view_data.get("approval_id") or "")
         ok, updated_data = self.approval.resolve(
             approval_id=approval_id,
             action_id=interaction.action_id,
@@ -222,9 +211,7 @@ class ComputerUsePlugin(Star):
 
     async def terminate(self) -> None:
         """Clean up approvals, driver subprocess, and registered tools on unload."""
-        self.approval.cancel_all()
-        self.policy.clear_all()
-        await self.driver.close()
+        await self.tool_state.stop()
         for tool_name in COMPUTER_USE_TOOL_NAMES:
             try:
                 self.context.unregister_llm_tool(tool_name)

@@ -7,6 +7,7 @@ import base64
 import json
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,7 @@ from .driver.base import DesktopDriver, DriverError
 from .image_utils import ScaledImage, map_coordinates, prepare_screenshot
 from .messages import resolve_language, t
 from .model_profile import resolve_profile
-from .policy import PolicyEngine
+from .policy import PolicyEngine, normalize_app_name
 
 COMPUTER_USE_TOOL_NAMES = frozenset(
     {
@@ -53,47 +54,50 @@ class DesktopToolState:
     module_name: str
     config_getter: Any
     context_getter: Any
-    mode_setter: Any = None
-    window_apps: dict[tuple[int, int], str] = field(default_factory=dict)
-    pid_apps: dict[int, str] = field(default_factory=dict)
-    snapshot_apps: dict[str, str] = field(default_factory=dict)
+    mode_setter: Callable[[str], str]
+    snapshots: dict[tuple[str, str], tuple[int, int, str]] = field(default_factory=dict)
     last_captures: dict[str, dict[str, Any]] = field(default_factory=dict)
 
-    def remember_windows(self, windows: list[dict[str, Any]]) -> None:
-        for win in windows:
-            if not isinstance(win, dict):
-                continue
-            pid = win.get("pid")
-            wid = win.get("window_id")
-            app_name = win.get("app_name")
-            if isinstance(app_name, str) and app_name.strip() and isinstance(pid, int):
-                self.pid_apps[pid] = app_name
-                if isinstance(wid, int):
-                    self.window_apps[(pid, wid)] = app_name
+    async def stop(self) -> tuple[int, int]:
+        """Stop all sessions and discard references owned by the old driver."""
+        cleared = self.policy.clear_all()
+        cancelled = self.approval.cancel_all()
+        self.snapshots.clear()
+        self.last_captures.clear()
+        await self.driver.stop()
+        return cleared, cancelled
 
-    def resolve_app_name(
+    async def resolve_app_name(
         self,
+        umo: str,
         *,
-        app_name: str | None = None,
-        pid: int | None = None,
-        window_id: int | None = None,
-        element_token: str | None = None,
+        pid: int | None,
+        window_id: int | None,
+        element_token: str | None,
+        bundle_id: str | None,
+        app_name: str | None,
     ) -> str | None:
-        if isinstance(app_name, str) and app_name.strip():
-            return app_name.strip()
-        if (
-            pid is not None
-            and window_id is not None
-            and (found := self.window_apps.get((pid, window_id)))
-        ):
-            return found
-        if pid is not None and (found := self.pid_apps.get(pid)):
-            return found
-        if element_token and ":" in element_token:
-            snapshot_id = element_token.split(":", 1)[0]
-            if found := self.snapshot_apps.get(snapshot_id):
-                return found
-        return None
+        """Resolve the target from driver metadata before requesting consent."""
+        if element_token:
+            snapshot = self.snapshots.get((umo, element_token.partition(":")[0]))
+            if not snapshot:
+                return None
+            owner_pid, owner_window, name = snapshot
+            if pid not in (None, owner_pid) or window_id not in (None, owner_window):
+                return None
+            return name
+        if pid is not None:
+            result = await self.driver.list_windows(on_screen_only=False)
+            for window in result["structured"]["windows"]:
+                if window["pid"] == pid and window_id in (None, window["window_id"]):
+                    return window["app_name"]
+            return None
+        if bundle_id:
+            for app in await self.driver.list_apps():
+                if app["bundle_id"] == bundle_id:
+                    return app["name"]
+            return None
+        return app_name
 
 
 def _to_json(data: Any) -> str:
@@ -148,6 +152,7 @@ async def _preflight_and_authorize(
     pid: int | None = None,
     window_id: int | None = None,
     element_token: str | None = None,
+    bundle_id: str | None = None,
     is_desktop_wide: bool = False,
     skip_app_gate: bool = False,
 ) -> tuple[str | None, str | None]:
@@ -194,25 +199,34 @@ async def _preflight_and_authorize(
         )
         return None, f"error: {err}"
 
+    if state.driver.stopped and tool_name != "cu_control":
+        return None, "error: Desktop control is paused. Resume it in the control panel."
+
     if skip_app_gate:
         return "System", None
 
-    resolved_app = state.resolve_app_name(
-        app_name=app_name,
-        pid=pid,
-        window_id=window_id,
-        element_token=element_token,
-    )
-    if not resolved_app and not is_desktop_wide and pid is not None:
+    if is_desktop_wide:
+        if element_token or pid is not None or window_id is not None:
+            return None, "error: Use either a desktop or a window target."
+        target_label = "Desktop"
+    else:
         try:
-            win_resp = await state.driver.list_windows(on_screen_only=False)
-            windows = (win_resp.get("structured") or {}).get("windows") or []
-            state.remember_windows(windows)
-            resolved_app = state.resolve_app_name(pid=pid, window_id=window_id)
-        except (DriverError, OSError, RuntimeError, ValueError) as exc:
-            logger.debug("Fallback list_windows lookup failed: %s", exc)
+            target_label = await state.resolve_app_name(
+                umo,
+                pid=pid,
+                window_id=window_id,
+                element_token=element_token,
+                bundle_id=bundle_id,
+                app_name=app_name,
+            )
+        except DriverError as exc:
+            return None, await _format_and_emit_driver_error(state, event, exc)
+        if not target_label:
+            return (
+                None,
+                "error: Cannot verify the application. Refresh the target before retrying.",
+            )
 
-    target_label = "Desktop" if is_desktop_wide else (resolved_app or "Unknown App")
     decision = state.policy.check_app(
         umo,
         target_label,
@@ -232,6 +246,16 @@ async def _preflight_and_authorize(
             error=err,
         )
         return None, f"error: {err}"
+
+    if (
+        not is_desktop_wide
+        and app_name
+        and normalize_app_name(app_name) != normalize_app_name(target_label)
+    ):
+        return (
+            None,
+            "error: The app name does not match the driver target. Refresh the target.",
+        )
 
     if decision == "need_approval":
         timeout_sec = state.policy.approval_timeout_seconds
@@ -359,14 +383,12 @@ def _resolve_mapped_xy(
         cfg.get("model_profile", "deepseek"),
         cfg.get("coordinate_mode", "auto"),
     )
-    capture_key = (
-        f"{umo}:desktop"
-        if scope == "desktop" or pid is None or window_id is None
-        else f"{umo}:{pid}:{window_id}"
-    )
-    capture_info = state.last_captures.get(capture_key) or state.last_captures.get(
-        f"{umo}:latest"
-    )
+    capture_key = f"{umo}:desktop" if scope == "desktop" else f"{umo}:{pid}:{window_id}"
+    capture_info = state.last_captures.get(capture_key)
+    if coord_mode == "normalized_1000" and not capture_info:
+        raise ValueError(
+            "Call cu_observe on this target before using normalized coordinates."
+        )
     scaled: ScaledImage | None = capture_info.get("scaled") if capture_info else None
     capture_id: str | None = capture_info.get("capture_id") if capture_info else None
     mapped_x, mapped_y = map_coordinates(x, y, coord_mode=coord_mode, scaled=scaled)
@@ -421,7 +443,6 @@ class CuListWindowsTool(FunctionTool):
                 app=app, on_screen_only=on_screen_only
             )
             windows = (resp.get("structured") or {}).get("windows") or []
-            self.state.remember_windows(windows)
             compact = [
                 {
                     "app_name": w.get("app_name"),
@@ -472,7 +493,7 @@ class CuControlTool(FunctionTool):
     description: str = (
         "Inspect local Computer Use driver health and permissions, switch between "
         "approval and full_access permission modes, revoke trust for an app, "
-        "or stop/reset the active Computer Use session when asked in natural language."
+        "or stop all desktop control until resumed in the plugin control panel."
     )
     execution_timeout: int | None = 180
     parameters: dict = field(
@@ -564,10 +585,11 @@ class CuControlTool(FunctionTool):
                     tool_name="cu_control(set_mode=full_access)",
                     args_summary={"mode": "full_access"},
                     timeout_seconds=timeout_sec,
-                    fallback_text="Confirm switching Computer Use to Full Access mode.",
+                    full_access=True,
+                    fallback_text="Enable Full Access for all sessions until changed, including after restart?",
                     title="Computer Use Approval",
                 )
-                if outcome not in ("approve_once", "approve_app"):
+                if outcome != "confirm_full_access":
                     self.state.audit.record(
                         phase="approval",
                         umo=umo,
@@ -591,10 +613,10 @@ class CuControlTool(FunctionTool):
                     ok=True,
                 )
 
-            if callable(self.state.mode_setter):
+            try:
                 resolved_mode = self.state.mode_setter(mode)
-            else:
-                resolved_mode = self.state.policy.set_permission_mode(mode)
+            except OSError as exc:
+                return f"error: {exc}"
             self.state.audit.record(
                 phase="mode_change",
                 umo=umo,
@@ -639,9 +661,7 @@ class CuControlTool(FunctionTool):
             )
 
         if action == "stop":
-            cleared = self.state.policy.clear_session(umo)
-            cancelled = self.state.approval.cancel_umo(umo)
-            await self.state.driver.close()
+            cleared, cancelled = await self.state.stop()
             self.state.audit.record(
                 phase="stop",
                 umo=umo,
@@ -656,7 +676,7 @@ class CuControlTool(FunctionTool):
             return _to_json(
                 {
                     "ok": True,
-                    "cleared_session_trust": cleared,
+                    "cleared_sessions": cleared,
                     "cancelled_approvals": cancelled,
                 }
             )
@@ -763,13 +783,13 @@ class CuObserveTool(FunctionTool):
                 max_elements=max_elements,
             )
             structured = dict(resp.get("structured") or {})
-            if isinstance(structured.get("app_name"), str) and pid and window_id:
-                self.state.window_apps[(pid, window_id)] = structured["app_name"]
             snapshot_id = structured.get("snapshot_id")
-            if isinstance(snapshot_id, str) and snapshot_id:
-                resolved_snap_app = structured.get("app_name") or target_label
-                if isinstance(resolved_snap_app, str) and resolved_snap_app:
-                    self.state.snapshot_apps[snapshot_id] = resolved_snap_app
+            if snapshot_id and not is_desktop:
+                self.state.snapshots[(umo, snapshot_id)] = (
+                    pid,
+                    window_id,
+                    structured.get("app_name") or target_label,
+                )
 
             scaled: ScaledImage | None = None
             images = resp.get("images") or []
@@ -785,7 +805,6 @@ class CuObserveTool(FunctionTool):
                 }
                 key = f"{umo}:desktop" if is_desktop else f"{umo}:{pid}:{window_id}"
                 self.state.last_captures[key] = capture_entry
-                self.state.last_captures[f"{umo}:latest"] = capture_entry
 
                 if send_to_chat and getattr(context.context, "send_to_user", True):
                     temp_path = _save_temp_image(
@@ -936,7 +955,8 @@ class CuClickTool(FunctionTool):
     ) -> ToolExecResult:
         if not element_token and (x is None or y is None):
             return "error: Provide either `element_token` or both `x` and `y`."
-        is_desktop = scope == "desktop" or (not element_token and pid is None)
+        if not element_token and pid is None:
+            scope = "desktop"
         args = {
             "element_token": element_token,
             "pid": pid,
@@ -957,24 +977,24 @@ class CuClickTool(FunctionTool):
             pid=pid,
             window_id=window_id,
             element_token=element_token,
-            is_desktop_wide=is_desktop,
+            is_desktop_wide=scope == "desktop",
         )
         if err:
             return err
 
         umo = context.context.event.unified_msg_origin
         actor = str(context.context.event.get_sender_id() or "unknown")
-        mapped_x, mapped_y, capture_id = _resolve_mapped_xy(
-            self.state,
-            umo=umo,
-            scope=scope,
-            pid=pid,
-            window_id=window_id,
-            x=x,
-            y=y,
-        )
         started = time.monotonic()
         try:
+            mapped_x, mapped_y, capture_id = _resolve_mapped_xy(
+                self.state,
+                umo=umo,
+                scope=scope,
+                pid=pid,
+                window_id=window_id,
+                x=x,
+                y=y,
+            )
             resp = await self.state.driver.click(
                 pid=pid,
                 window_id=window_id,
@@ -1096,9 +1116,10 @@ class CuTypeTool(FunctionTool):
     ) -> ToolExecResult:
         if text is None and key is None and not keys:
             return "error: Provide `text`, `key`, or `keys`."
-        is_desktop = scope == "desktop" or (not element_token and pid is None)
+        if not element_token and pid is None:
+            scope = "desktop"
         args = {
-            "text": text,
+            "text_length": len(text) if text is not None else None,
             "key": key,
             "keys": keys,
             "modifiers": modifiers,
@@ -1117,24 +1138,24 @@ class CuTypeTool(FunctionTool):
             pid=pid,
             window_id=window_id,
             element_token=element_token,
-            is_desktop_wide=is_desktop,
+            is_desktop_wide=scope == "desktop",
         )
         if err:
             return err
 
         umo = context.context.event.unified_msg_origin
         actor = str(context.context.event.get_sender_id() or "unknown")
-        mapped_x, mapped_y, _ = _resolve_mapped_xy(
-            self.state,
-            umo=umo,
-            scope=scope,
-            pid=pid,
-            window_id=window_id,
-            x=x,
-            y=y,
-        )
         started = time.monotonic()
         try:
+            mapped_x, mapped_y, _ = _resolve_mapped_xy(
+                self.state,
+                umo=umo,
+                scope=scope,
+                pid=pid,
+                window_id=window_id,
+                x=x,
+                y=y,
+            )
             results: list[Any] = []
             if text is not None:
                 resp = await self.state.driver.type_text(
@@ -1262,9 +1283,14 @@ class CuScrollDragTool(FunctionTool):
         delivery_mode: str = "background",
         scope: str = "window",
     ) -> ToolExecResult:
+        if action == "drag" and element_token:
+            return (
+                "error: Drag requires a window or desktop target, not an element token."
+            )
         if action == "drag" and None in (from_x, from_y, to_x, to_y):
             return "error: `drag` requires `from_x`, `from_y`, `to_x`, and `to_y`."
-        is_desktop = scope == "desktop" or (not element_token and pid is None)
+        if not element_token and pid is None:
+            scope = "desktop"
         args = {
             "action": action,
             "direction": direction if action == "scroll" else None,
@@ -1282,7 +1308,7 @@ class CuScrollDragTool(FunctionTool):
             pid=pid,
             window_id=window_id,
             element_token=element_token,
-            is_desktop_wide=is_desktop,
+            is_desktop_wide=scope == "desktop",
         )
         if err:
             return err
@@ -1436,7 +1462,8 @@ class CuWindowActionTool(FunctionTool):
             context,
             tool_name=self.name,
             args_summary=args,
-            app_name=app_name or bundle_id,
+            app_name=app_name,
+            bundle_id=bundle_id,
             skip_app_gate=(action == "wait"),
         )
         if err:
@@ -1455,9 +1482,6 @@ class CuWindowActionTool(FunctionTool):
                 name=app_name, bundle_id=bundle_id
             )
             structured = resp.get("structured") or {}
-            windows = structured.get("windows") or []
-            if isinstance(windows, list):
-                self.state.remember_windows(windows)
             self.state.audit.record(
                 phase="submit",
                 umo=umo,
