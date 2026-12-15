@@ -12,7 +12,7 @@ tags:
   - deepseek
   - desktop
   - mcp
-astrbot_version: ">=4.29.0"
+astrbot_version: ">=4.30.0"
 views:
   - name: control
     target: plugin_page
