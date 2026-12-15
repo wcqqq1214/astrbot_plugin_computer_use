@@ -1,7 +1,7 @@
 <h1 align="center">Local Desktop Computer Use</h1>
 
 <p align="center">
-  Safely control your local desktop directly from AstrBot WebChat using natural language and <code>cua-driver</code>, with per-app approval cards and DeepSeek V4 support.
+  Safely control your local desktop directly from AstrBot WebChat using natural language and <code>cua-driver</code>, with Approval and Full Access mode switching.
 </p>
 
 <p align="center">
@@ -18,8 +18,8 @@
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> ·
+  <a href="#permission-modes-and-switching">Permission Modes</a> ·
   <a href="#natural-language-usage">Natural-Language Usage</a> ·
-  <a href="#security-and-consent-flow">Security & Consent</a> ·
   <a href="#plugin-settings">Plugin Settings</a> ·
   <a href="#multi-model-adaptation">Multi-Model Support</a> ·
   <a href="#faq">FAQ</a>
@@ -27,7 +27,7 @@
 
 ---
 
-This plugin bridges [`cua-driver`](https://github.com/trycua/cua) into a locally running AstrBot instance over MCP (`stdio`), complementing AstrBot's built-in `local` runtime (shell, Python, and filesystem tools). **No slash commands are required**: once enabled, WebChat administrators can ask the agent to inspect or operate desktop apps directly in natural language, gated by interactive WebChat per-app approval cards.
+This plugin bridges [`cua-driver`](https://github.com/trycua/cua) into a locally running AstrBot instance over MCP (`stdio`), complementing AstrBot's built-in `local` runtime (shell, Python, and filesystem tools). **No slash commands are required**: once enabled, WebChat administrators can invoke desktop Computer Use directly in natural language and toggle between **Approval Mode** and **Full Access Mode**.
 
 ## Quick start
 
@@ -51,41 +51,43 @@ On macOS, run `cua-driver permissions grant` and enable **Accessibility** and **
 3. Optionally set `computer_use_runtime` to `local` in AstrBot settings if you also want local shell and file tools.
 4. Open **WebChat** as an administrator and ask the agent in plain language to perform desktop tasks.
 
+## Permission modes and switching
+
+| Mode | Behavior | Always-enforced guardrails |
+| --- | --- | --- |
+| **Approval Mode (`approval`, default)** | Prompts an interactive WebChat card (**Allow once** / **Trust app in session** / **Deny**) before touching an untrusted app or desktop-wide scope. | `enabled` switch, WebChat + admin gate, `blocked_apps`, audit log |
+| **Full Access (`full_access`)** | Skips per-app approval cards for uninterrupted execution. | `enabled` switch, WebChat + admin gate, `blocked_apps`, audit log |
+
+Switch anytime using **any of 3 synchronized paths**:
+
+1. **Plugin Views Control Page**: Open **Plugin Views → control** on the plugin detail page and click the segmented toggle (**Approval Mode** ↔ **Full Access**). The page also displays driver permissions, recent audit entries, and an **Emergency Stop** button.
+2. **Plugin Settings**: Change `permission_mode` in plugin configuration.
+3. **Natural Language**: Ask in WebChat to *"Switch to Full Access mode"* or *"Switch back to Approval mode"* (`cu_control(action="set_mode", mode=...)`):
+   * Downshifting (`full_access` → `approval`) applies immediately.
+   * Elevating (`approval` → `full_access`) shows a one-click confirmation card in WebChat so prompt injection cannot silently grant Full Access.
+
 ## Natural-language usage
 
-No slash commands needed—the LLM selects the appropriate tools automatically, and your first interaction with any untrusted app raises a confirmation card in WebChat:
-
 * **Operate desktop apps**: *"List open windows and add a note in Notes reminding me about the 9am meeting."*
-* **Check permissions and status**: *"Check if cua-driver and macOS permissions are ready."* (calls `cu_control(action="status")`)
-* **Revoke trust for an app**: *"Revoke session trust for Notes."* (calls `cu_control(action="untrust_app", app_name="Notes")`)
-* **Stop desktop control**: *"Stop local desktop control and close the driver."* (calls `cu_control(action="stop")`; you can also call the plugin Web API `/astrbot_plugin_computer_use/stop`)
-
-> [!NOTE]
-> For safety, **app trust (`approve_app`) can only be granted by a human clicking the WebChat approval card or via `preapproved_apps` in settings**—the LLM cannot add apps to its own trust list.
-
-## Security and consent flow
-
-Inspired by DeepSeek Harness's layered guardrails, the plugin enforces 4 gates:
-
-1. **WebChat + Admin Only**: All 7 desktop tools are stripped from LLM requests on non-WebChat platforms and non-admin callers, and rejected again at tool execution time.
-2. **Off by Default**: The `enabled` master switch defaults to `false`.
-3. **Hard Blocklist**: Sensitive applications (password managers, Keychain Access, System Settings, etc.) are denied immediately without raising an approval card.
-4. **Interactive Per-App Approval Cards**: First interaction with an untrusted app or desktop-wide scope pauses the tool call and renders an interactive WebChat card (**Allow once** / **Trust app in session** / **Deny**), timing out safely if unconfirmed. Actions are recorded to `data/plugin_data/astrbot_plugin_computer_use/audit.jsonl` without writing screenshot binaries and with typed text redacted.
+* **Switch permission mode**: *"Switch Computer Use to Full Access mode"* / *"Switch back to Approval mode"* (`cu_control(action="set_mode", mode=...)`)
+* **Check permissions and status**: *"Check if cua-driver and macOS permissions are ready."* (`cu_control(action="status")`)
+* **Revoke trust for an app**: *"Revoke session trust for Notes."* (`cu_control(action="untrust_app", app_name="Notes")`)
+* **Stop desktop control**: *"Stop local desktop control and close the driver."* (`cu_control(action="stop")`)
 
 ## Plugin settings
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | `enabled` | `false` | Master switch (disabled by default). |
-| `approval_timeout_seconds` | `60` | Timeout in seconds waiting for an approval card click. |
-| `require_app_approval` | `true` | Require interactive WebChat approval per untrusted app. |
+| `permission_mode` | `approval` | Permission mode (`approval` or `full_access`). |
+| `approval_timeout_seconds` | `60` | Timeout in seconds waiting for an approval card click in Approval Mode. |
 | `cua_driver_command` | *(empty)* | Optional path to `cua-driver`; auto-discovered when blank. |
 | `model_profile` | `deepseek` | Active model profile (`deepseek`, `generic`, `claude`, `gemini`). |
 | `coordinate_mode` | `auto` | Coordinate mode (`auto`, `image_pixels`, `normalized_1000`). |
 | `screenshot_max_edge` | `1280` | Pre-scale max edge to avoid double-resizing drift in AstrBot. |
 | `send_screenshot_to_chat` | `true` | Also send observation screenshots to WebChat for live supervision. |
-| `blocked_apps` | password managers / settings | Applications always blocked from AI control. |
-| `preapproved_apps` | `[]` | Applications allowed without prompting. |
+| `blocked_apps` | password managers / settings | Applications always blocked regardless of permission mode. |
+| `preapproved_apps` | `[]` | Applications allowed without prompting in Approval Mode. |
 | `chat_language` | `auto` | Language for tool notices and fallback messages (`auto`, `zh-CN`, `en-US`). |
 
 ## Multi-model adaptation
@@ -112,6 +114,6 @@ Check `cua-driver permissions status --json`. If `accessibility` or `screen_reco
 ## Security and disclaimer
 
 - **Local trusted environments only**: Never expose an AstrBot Dashboard with this plugin enabled on a public network without HTTPS, VPN, or SSH tunneling.
-- **Audit trail**: All permission checks and tool executions are appended to `data/plugin_data/astrbot_plugin_computer_use/audit.jsonl`.
+- **Audit trail**: All permission checks, mode changes, and tool executions are appended to `data/plugin_data/astrbot_plugin_computer_use/audit.jsonl`.
 
 Architecture informed by [trycua/cua](https://github.com/trycua/cua) and [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness). Licensed under [AGPL-3.0](LICENSE).

@@ -1,7 +1,7 @@
 <h1 align="center">本地桌面控制（Computer Use）</h1>
 
 <p align="center">
-  通过 <code>cua-driver</code> 在 AstrBot WebChat 中直接用自然语言安全操控本机桌面，内置按应用放权审批卡与 DeepSeek V4 适配。
+  通过 <code>cua-driver</code> 在 AstrBot WebChat 中直接用自然语言安全操控本机桌面，支持审批模式与无审批模式（Full Access）一键切换。
 </p>
 
 <p align="center">
@@ -18,8 +18,8 @@
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
+  <a href="#权限模式与切换方式">权限模式</a> ·
   <a href="#自然语言使用示例">自然语言使用</a> ·
-  <a href="#安全模型与放权流程">安全与放权</a> ·
   <a href="#插件设置">插件设置</a> ·
   <a href="#多模型适配说明">多模型适配</a> ·
   <a href="#常见问题">常见问题</a>
@@ -27,7 +27,7 @@
 
 ---
 
-本插件将 [`cua-driver`](https://github.com/trycua/cua) 的跨平台桌面自动化能力通过 MCP（`stdio`）桥接到本地运行的 AstrBot，并与 AstrBot 自带的 `local` 运行时（Shell / Python / 文件读写）互补配合。**无需任何斜杠命令**，WebChat 管理员在配置中开启插件后即可直接用自然语言让模型查看并操控桌面，首次触碰具体应用时由 WebChat 审批卡片即时放权。
+本插件将 [`cua-driver`](https://github.com/trycua/cua) 的跨平台桌面自动化能力通过 MCP（`stdio`）桥接到本地运行的 AstrBot，并与 AstrBot 自带的 `local` 运行时（Shell / Python / 文件读写）互补配合。**无需任何斜杠命令**，WebChat 管理员在配置中开启插件后即可直接用自然语言让模型查看并操控桌面，并可在 **审批模式** 与 **无审批模式（Full Access）** 之间自由切换。
 
 ## 快速开始
 
@@ -51,41 +51,45 @@ macOS 上安装后请执行 `cua-driver permissions grant`，在 **系统设置 
 3. 如需同时使用本机终端与文件能力，建议在 AstrBot 配置中将 `computer_use_runtime` 设为 `local`。
 4. 打开本地 **WebChat**（仅管理员账号可用），直接用自然语言下达任务即可。
 
+## 权限模式与切换方式
+
+插件提供两种明确的运行模式：
+
+| 模式 | 行为说明 | 仍保留的安全底线 |
+| --- | --- | --- |
+| **审批模式（`approval`，默认）** | 首次操控未信任的应用或全桌面区域时，在 WebChat 中弹出交互式审批卡（`仅本次允许` / `本会话信任该应用` / `拒绝`）。 | `enabled` 总开关、仅 WebChat 管理员、`blocked_apps` 黑名单、审计日志 |
+| **无审批模式（`full_access` / Full Access）** | 跳过应用审批卡直接连续执行，适合追求零打断的全自动体验。 | `enabled` 总开关、仅 WebChat 管理员、`blocked_apps` 黑名单、审计日志 |
+
+可通过以下 **3 种同步方式** 随时切换：
+
+1. **Plugin Views 控制面板**：打开插件详情页 **Plugin Views → control**，直接点击分段开关在 **审批模式** 与 **无审批模式 (Full Access)** 之间一键切换（同时可看驱动权限状态、最近审计记录与一键急停）。
+2. **插件设置**：在插件配置项 `permission_mode` 中直接选择并保存。
+3. **自然语言指令**：在 WebChat 中直接说「切到无审批模式 / 开启 Full Access」或「切回审批模式」：
+   * 从无审批切回审批会立即生效；
+   * 从审批升级到无审批时，会在 WebChat 弹出一张确认卡片防止提示词注入静默提权，点击确认后生效并持久化保存。
+
 ## 自然语言使用示例
 
-不需要记忆任何斜杠命令，LLM 会自行选择合适的工具（首次操控未信任应用时会在对话中弹出审批卡片）：
-
 * **操控桌面应用**：「帮我看看现在打开了哪些窗口，在备忘录里新建一条待办并写上明早 9 点开会」
-* **检查权限与状态**：「检查一下桌面控制驱动和 macOS 权限是否正常」（模型会自动调用 `cu_control(action="status")`）
-* **收回单个应用信任**：「取消本会话对 Notes 的自动放行权限」（模型会调用 `cu_control(action="untrust_app", app_name="Notes")`）
-* **停止桌面控制**：「停止本地桌面控制并关闭驱动」（模型会调用 `cu_control(action="stop")` 清理当前会话授权并关闭 `cua-driver` 进程；也可在 WebUI 对话中点击停止按钮或调用插件 Web API `/astrbot_plugin_computer_use/stop` 急停）
-
-> [!NOTE]
-> 为保证安全边界，**信任应用（`approve_app`）只能由你在 WebChat 审批卡片上手动点击或通过 `preapproved_apps` 配置授予**，LLM 自身无权为自己加白名单。
-
-## 安全模型与放权流程
-
-参考 DeepSeek Harness 的多层防护思路，插件内置 4 道防线：
-
-1. **平台与身份锁定**：仅允许在 **WebChat** 且为 **管理员（admin）** 的会话中使用；所有外部聊天平台（QQ、微信、Telegram、Slack 等）与非管理员请求在 LLM 请求阶段即自动剥离所有 7 个桌面工具，且在工具执行层二次拦截。
-2. **默认关闭总开关**：`enabled` 默认关闭，开启前不会向任何模型暴露桌面工具。
-3. **黑名单硬拦截**：默认拦截密码管理器与系统设置类应用（如 `1Password`、`Keychain Access`、`Passwords`、`System Settings` 等），不弹出审批直接拒绝。
-4. **按应用交互式审批卡（Per-App Consent）**：首次操控未信任的应用或全桌面区域时，工具协程挂起并在 WebChat 中弹出交互式审批卡（`仅本次允许` / `本会话信任该应用` / `拒绝`），超时未确认自动拒绝；所有审批与操作均写入 `data/plugin_data/astrbot_plugin_computer_use/audit.jsonl`（不落盘截图二进制，输入文本自动脱敏）。
+* **切换权限模式**：「切换到无审批模式」 / 「切回审批模式」（调用 `cu_control(action="set_mode", mode=...)`）
+* **检查权限与状态**：「检查一下桌面控制驱动和 macOS 权限是否正常」（调用 `cu_control(action="status")`）
+* **收回单个应用信任**：「取消本会话对 Notes 的自动放行权限」（调用 `cu_control(action="untrust_app", app_name="Notes")`）
+* **停止桌面控制**：「停止本地桌面控制并关闭驱动」（调用 `cu_control(action="stop")`）
 
 ## 插件设置
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled` | `false` | 安全总开关（默认关闭）。 |
-| `approval_timeout_seconds` | `60` | WebChat 审批卡等待超时时间（秒）。 |
-| `require_app_approval` | `true` | 是否启用按应用弹出 WebChat 审批卡。 |
+| `permission_mode` | `approval` | 桌面权限模式（`approval` 审批模式 / `full_access` 无审批模式）。 |
+| `approval_timeout_seconds` | `60` | 审批模式下 WebChat 审批卡等待超时时间（秒）。 |
 | `cua_driver_command` | 留空 | `cua-driver` 可执行文件路径；留空自动探测。 |
 | `model_profile` | `deepseek` | 模型适配配置（`deepseek`、`generic`、`claude`、`gemini`）。 |
 | `coordinate_mode` | `auto` | 坐标模式（`auto`、`image_pixels`、`normalized_1000`）。 |
 | `screenshot_max_edge` | `1280` | 截图预缩放最大边长，避免被 AstrBot 二次压缩导致点歪。 |
 | `send_screenshot_to_chat` | `true` | 观察屏幕时是否同步将截图发到当前 WebChat 对话。 |
-| `blocked_apps` | 密码管理器/系统设置 | 绝对禁止操控的应用列表。 |
-| `preapproved_apps` | `[]` | 无需弹窗即可直接信任的应用列表。 |
+| `blocked_apps` | 密码管理器/系统设置 | 绝对禁止操控的应用列表（两种模式均拦截）。 |
+| `preapproved_apps` | `[]` | 审批模式下无需弹窗即可直接信任的应用列表。 |
 | `chat_language` | `auto` | 工具提示与审批回退文本语言（`auto`、`zh-CN`、`en-US`）。 |
 
 ## 多模型适配说明

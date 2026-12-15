@@ -2,7 +2,32 @@
   "metadata": {
     "display_name": "本地桌面控制",
     "short_desc": "通过 cua-driver 在 WebChat 中用自然语言安全操控本机桌面。",
-    "desc": "面向本地 AstrBot WebChat 的桌面 Computer Use 插件，桥接 cua-driver，支持自然语言直连调用、按应用放权审批卡与 DeepSeek V4 适配。"
+    "desc": "面向本地 AstrBot WebChat 的桌面 Computer Use 插件，桥接 cua-driver，支持自然语言直连调用、审批/无审批模式切换与 DeepSeek V4 适配。"
+  },
+  "pages": {
+    "control": {
+      "title": "桌面控制",
+      "description": "切换审批模式与无审批模式（Full Access），查看驱动状态与审计记录。"
+    }
+  },
+  "control": {
+    "mode_heading": "桌面权限模式",
+    "mode_sub": "审批模式按应用弹窗放权；无审批模式（Full Access）跳过弹窗直接执行。",
+    "mode_approval": "审批模式",
+    "mode_full": "无审批模式 (Full Access)",
+    "banner_approval": "当前为审批模式：AI 首次操控未信任应用时会在 WebChat 弹出交互式确认卡片。",
+    "banner_full": "当前为无审批模式（Full Access）：跳过应用审批弹窗直接执行（仍受总开关、WebChat 管理员身份与应用黑名单限制）。",
+    "driver_heading": "驱动与策略状态",
+    "audit_heading": "最近审计记录",
+    "audit_empty": "暂无审计记录。",
+    "refresh": "刷新",
+    "stop": "紧急停止",
+    "stat_enabled": "总开关",
+    "stat_driver": "cua-driver",
+    "stat_ax": "辅助功能",
+    "stat_sr": "屏幕录制",
+    "stat_pending": "待审批数",
+    "stat_blocked": "黑名单"
   },
   "approval": {
     "title": "桌面操作授权确认",
@@ -25,13 +50,17 @@
       "description": "启用本地桌面 Computer Use",
       "hint": "安全总开关（默认关闭）。开启后，WebChat 管理员即可直接用自然语言调用本机桌面控制。"
     },
+    "permission_mode": {
+      "description": "桌面权限模式",
+      "labels": [
+        "审批模式（按应用弹窗确认）",
+        "无审批模式（Full Access）"
+      ],
+      "hint": "审批模式下首次操控未信任应用会弹出 WebChat 确认卡片；无审批模式下跳过弹窗直接执行（仍受管理员身份与黑名单限制）。"
+    },
     "approval_timeout_seconds": {
       "description": "审批卡等待超时（秒）",
-      "hint": "在 WebChat 中弹出应用放权审批卡后，等待管理员点击确认的最长秒数（建议小于工具超时）。"
-    },
-    "require_app_approval": {
-      "description": "按应用弹窗放权",
-      "hint": "开启后，首次操控未信任应用或全局桌面时会在 WebChat 弹出交互式审批卡。"
+      "hint": "在审批模式下弹出应用放权审批卡后，等待管理员点击确认的最长秒数（建议小于工具超时）。"
     },
     "cua_driver_command": {
       "description": "cua-driver 可执行文件路径（可选）",
@@ -55,11 +84,11 @@
     },
     "blocked_apps": {
       "description": "应用黑名单",
-      "hint": "绝对禁止 AI 操控的应用列表（如密码管理器、系统设置等），不弹出审批直接拒绝。"
+      "hint": "绝对禁止 AI 操控的应用列表（如密码管理器、系统设置等），无论处于何种模式均直接拒绝。"
     },
     "preapproved_apps": {
       "description": "预授权应用列表",
-      "hint": "无需再次弹窗即可直接操控的应用名称列表。"
+      "hint": "审批模式下无需再次弹窗即可直接操控的应用名称列表。"
     },
     "chat_language": {
       "description": "聊天回复语言",

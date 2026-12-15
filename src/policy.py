@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 AppDecision = Literal["allow", "need_approval", "deny_blocked"]
+PermissionMode = Literal["approval", "full_access"]
+
+VALID_PERMISSION_MODES: tuple[PermissionMode, ...] = ("approval", "full_access")
 
 DEFAULT_BLOCKED_APPS = [
     "1Password",
@@ -37,7 +40,7 @@ class GateCheckResult:
 
 
 class PolicyEngine:
-    """Enforces WebChat-only, admin-only, blocklist, and per-app consent."""
+    """Enforces WebChat-only, admin-only, blocklist, and permission mode."""
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self._config: dict[str, Any] = dict(config or {})
@@ -52,8 +55,35 @@ class PolicyEngine:
         return bool(self._config.get("enabled", False))
 
     @property
+    def permission_mode(self) -> PermissionMode:
+        raw = self._config.get("permission_mode")
+        if raw == "full_access":
+            return "full_access"
+        if raw == "approval":
+            return "approval"
+        if self._config.get("require_app_approval") is False:
+            return "full_access"
+        return "approval"
+
+    @property
+    def is_full_access(self) -> bool:
+        return self.permission_mode == "full_access"
+
+    @property
     def require_app_approval(self) -> bool:
-        return bool(self._config.get("require_app_approval", True))
+        return self.permission_mode == "approval"
+
+    def set_permission_mode(self, mode: str) -> PermissionMode:
+        """Validate and apply ``approval`` or ``full_access`` mode."""
+        if mode == "approval":
+            self._config["permission_mode"] = "approval"
+            return "approval"
+        if mode == "full_access":
+            self._config["permission_mode"] = "full_access"
+            return "full_access"
+        raise ValueError(
+            f"Invalid permission_mode {mode!r}; expected one of {VALID_PERMISSION_MODES}."
+        )
 
     @property
     def approval_timeout_seconds(self) -> int:
@@ -149,21 +179,26 @@ class PolicyEngine:
         if norm in blocked or any(b in norm for b in blocked):
             return "deny_blocked"
 
+        if self.is_full_access:
+            return "allow"
+
         trusted = self._trusted_apps.get(umo, set())
         if is_desktop_wide:
             if "desktop" in trusted:
                 return "allow"
-            return "need_approval" if self.require_app_approval else "allow"
+            return "need_approval"
 
         if norm in trusted or norm in self.preapproved_apps():
             return "allow"
 
-        return "need_approval" if self.require_app_approval else "allow"
+        return "need_approval"
 
     def status_snapshot(self, umo: str | None = None) -> dict[str, Any]:
         """Return a serializable summary for LLM status queries and Web API."""
         return {
             "enabled": self.enabled,
+            "permission_mode": self.permission_mode,
+            "is_full_access": self.is_full_access,
             "require_app_approval": self.require_app_approval,
             "approval_timeout_seconds": self.approval_timeout_seconds,
             "blocked_apps": sorted(self.blocked_apps()),

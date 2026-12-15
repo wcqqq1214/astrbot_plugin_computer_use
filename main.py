@@ -41,7 +41,7 @@ __all__ = ["ComputerUsePlugin"]
     "0.1.0",
 )
 class ComputerUsePlugin(Star):
-    """Bridge local desktop Computer Use via cua-driver with per-app WebChat approval."""
+    """Bridge local desktop Computer Use via cua-driver with approval & full-access modes."""
 
     def __init__(
         self,
@@ -67,6 +67,7 @@ class ComputerUsePlugin(Star):
             module_name=self.__class__.__module__,
             config_getter=lambda: dict(self.config),
             context_getter=lambda: self.context,
+            mode_setter=self.set_permission_mode,
         )
         self._tools = [
             CuControlTool(state=self.tool_state),
@@ -84,10 +85,25 @@ class ComputerUsePlugin(Star):
             approval=self.approval,
             audit=self.audit,
             driver=self.driver,
+            config_getter=lambda: dict(self.config),
+            mode_setter=self.set_permission_mode,
         )
 
     def _sync_policy(self) -> None:
         self.policy.update_config(dict(self.config))
+
+    def set_permission_mode(self, mode: str) -> str:
+        """Persist and apply ``approval`` or ``full_access`` mode."""
+        self._sync_policy()
+        resolved = self.policy.set_permission_mode(mode)
+        self.config["permission_mode"] = resolved
+        save_fn = getattr(self.config, "save_config", None)
+        if callable(save_fn):
+            try:
+                save_fn()
+            except (OSError, AttributeError) as exc:
+                logger.warning("Failed to save plugin permission_mode: %s", exc)
+        return resolved
 
     def _is_turn_eligible(self, event: AstrMessageEvent) -> bool:
         self._sync_policy()
@@ -120,7 +136,9 @@ class ComputerUsePlugin(Star):
             + "\n<local_computer_use>\n"
             + profile.system_instructions
             + "\nUse `cu_control` when the user asks in natural language to check desktop control "
-            "permissions/status, revoke trust for an app, or stop desktop control.\n"
+            "permissions/status, switch `permission_mode` (`approval` vs `full_access`), "
+            "revoke trust for an app, or stop desktop control.\n"
+            + f"Permission mode: `{self.policy.permission_mode}`.\n"
             + f"Active coordinate mode: `{coord_mode}`.\n"
             + f"Session trusted apps: {', '.join(trusted) if trusted else '(none yet; approval card will prompt on first access)'}.\n"
             + f"Blocked apps: {', '.join(blocked) if blocked else '(none)'}.\n"

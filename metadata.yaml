@@ -1,7 +1,7 @@
 name: astrbot_plugin_computer_use
 display_name: 本地桌面控制
 short_desc: 通过 cua-driver 在 WebChat 中用自然语言安全操控本机桌面。
-desc: 面向本地 AstrBot WebChat 的桌面 Computer Use 插件，桥接 cua-driver，支持自然语言直连调用、按应用放权审批卡与 DeepSeek V4 适配。
+desc: 面向本地 AstrBot WebChat 的桌面 Computer Use 插件，桥接 cua-driver，支持自然语言直连调用、审批/无审批模式切换与 DeepSeek V4 适配。
 version: 0.1.0
 author: wcqqq1214
 repo: https://github.com/wcqqq1214/astrbot_plugin_computer_use
@@ -14,6 +14,10 @@ tags:
   - mcp
 astrbot_version: ">=4.29.0"
 views:
+  - name: control
+    target: plugin_page
+    title: 桌面控制
+    description: 切换审批模式与无审批模式（Full Access），查看驱动状态与审计记录。
   - name: approval_card
     target: chat_message
     title: Computer Use Approval

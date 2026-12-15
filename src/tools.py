@@ -53,6 +53,7 @@ class DesktopToolState:
     module_name: str
     config_getter: Any
     context_getter: Any
+    mode_setter: Any = None
     window_apps: dict[tuple[int, int], str] = field(default_factory=dict)
     pid_apps: dict[int, str] = field(default_factory=dict)
     snapshot_apps: dict[str, str] = field(default_factory=dict)
@@ -398,18 +399,24 @@ class CuControlTool(FunctionTool):
     state: DesktopToolState = field(kw_only=True, repr=False)
     name: str = "cu_control"
     description: str = (
-        "Inspect local Computer Use driver health and permissions, revoke trust for an app, "
+        "Inspect local Computer Use driver health and permissions, switch between "
+        "approval and full_access permission modes, revoke trust for an app, "
         "or stop/reset the active Computer Use session when asked in natural language."
     )
-    execution_timeout: int | None = 60
+    execution_timeout: int | None = 180
     parameters: dict = field(
         default_factory=lambda: {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["status", "untrust_app", "stop"],
+                    "enum": ["status", "set_mode", "untrust_app", "stop"],
                     "default": "status",
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["approval", "full_access"],
+                    "description": "Target permission mode when action='set_mode'.",
                 },
                 "app_name": {
                     "type": "string",
@@ -424,9 +431,10 @@ class CuControlTool(FunctionTool):
         self,
         context: ContextWrapper[AstrAgentContext],
         action: str = "status",
+        mode: str | None = None,
         app_name: str | None = None,
     ) -> ToolExecResult:
-        args = {"action": action, "app_name": app_name}
+        args = {"action": action, "mode": mode, "app_name": app_name}
         _, err = await _preflight_and_authorize(
             self.state,
             context,
@@ -469,6 +477,69 @@ class CuControlTool(FunctionTool):
                     "driver": health,
                     "model_profile": profile.name,
                     "coordinate_mode": coord_mode,
+                }
+            )
+
+        if action == "set_mode":
+            if mode not in ("approval", "full_access"):
+                return "error: `set_mode` requires `mode` to be 'approval' or 'full_access'."
+            if mode == "full_access" and not self.state.policy.is_full_access:
+                timeout_sec = self.state.policy.approval_timeout_seconds
+                outcome = await self.state.approval.request_approval(
+                    event=context.context.event,
+                    module_name=self.state.module_name,
+                    umo=umo,
+                    app_name="Full Access Mode",
+                    tool_name="cu_control(set_mode=full_access)",
+                    args_summary={"mode": "full_access"},
+                    timeout_seconds=timeout_sec,
+                    fallback_text="Confirm switching Computer Use to Full Access mode.",
+                    title="Computer Use Approval",
+                )
+                if outcome not in ("approve_once", "approve_app"):
+                    self.state.audit.record(
+                        phase="approval",
+                        umo=umo,
+                        actor=actor,
+                        tool=self.name,
+                        app="Full Access Mode",
+                        args_summary=args,
+                        decision=outcome,
+                        ok=False,
+                        error=f"Mode elevation {outcome}",
+                    )
+                    return f"error: Switching to full_access mode was {outcome}."
+                self.state.audit.record(
+                    phase="approval",
+                    umo=umo,
+                    actor=actor,
+                    tool=self.name,
+                    app="Full Access Mode",
+                    args_summary=args,
+                    decision=outcome,
+                    ok=True,
+                )
+
+            if callable(self.state.mode_setter):
+                resolved_mode = self.state.mode_setter(mode)
+            else:
+                resolved_mode = self.state.policy.set_permission_mode(mode)
+            self.state.audit.record(
+                phase="mode_change",
+                umo=umo,
+                actor=actor,
+                tool=self.name,
+                app="System",
+                args_summary=args,
+                decision=resolved_mode,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                ok=True,
+            )
+            return _to_json(
+                {
+                    "ok": True,
+                    "permission_mode": resolved_mode,
+                    "policy": self.state.policy.status_snapshot(umo),
                 }
             )
 

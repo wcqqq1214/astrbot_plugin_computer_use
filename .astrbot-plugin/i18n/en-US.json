@@ -2,7 +2,32 @@
   "metadata": {
     "display_name": "Local Desktop Computer Use",
     "short_desc": "Safely control your local desktop in WebChat via natural language and cua-driver.",
-    "desc": "Desktop Computer Use plugin for local AstrBot WebChat bridging cua-driver, supporting direct natural-language invocation, per-app approval cards, and DeepSeek V4."
+    "desc": "Desktop Computer Use plugin for local AstrBot WebChat bridging cua-driver, supporting natural-language invocation, Approval/Full Access mode switching, and DeepSeek V4."
+  },
+  "pages": {
+    "control": {
+      "title": "Desktop Control",
+      "description": "Switch between Approval Mode and Full Access mode, inspect driver status, and view audit logs."
+    }
+  },
+  "control": {
+    "mode_heading": "Permission Mode",
+    "mode_sub": "Approval Mode prompts per untrusted app; Full Access skips approval cards.",
+    "mode_approval": "Approval Mode",
+    "mode_full": "Full Access",
+    "banner_approval": "Approval Mode active: WebChat prompts an interactive confirmation card before touching an untrusted app.",
+    "banner_full": "Full Access active: AI desktop actions run without per-app approval cards (blocked_apps and WebChat/admin gates still apply).",
+    "driver_heading": "Driver & Policy Status",
+    "audit_heading": "Recent Audit Trail",
+    "audit_empty": "No audit records yet.",
+    "refresh": "Refresh",
+    "stop": "Emergency Stop",
+    "stat_enabled": "Master Switch",
+    "stat_driver": "cua-driver",
+    "stat_ax": "Accessibility",
+    "stat_sr": "Screen Recording",
+    "stat_pending": "Pending Approvals",
+    "stat_blocked": "Blocked Apps"
   },
   "approval": {
     "title": "Desktop Action Approval",
@@ -25,13 +50,17 @@
       "description": "Enable local desktop Computer Use",
       "hint": "Master switch (off by default). Once enabled, WebChat admins can invoke desktop control directly in natural language."
     },
+    "permission_mode": {
+      "description": "Permission mode",
+      "labels": [
+        "Approval Mode (per-app card)",
+        "Full Access (no approval card)"
+      ],
+      "hint": "Approval Mode prompts an interactive WebChat card for untrusted apps; Full Access executes immediately (WebChat/admin and blocked_apps still apply)."
+    },
     "approval_timeout_seconds": {
       "description": "Approval timeout (seconds)",
-      "hint": "Max seconds to wait for an admin click on the WebChat approval card."
-    },
-    "require_app_approval": {
-      "description": "Require per-app consent",
-      "hint": "When enabled, interacting with an untrusted app or desktop-wide scope prompts an interactive card in WebChat."
+      "hint": "Max seconds to wait for an admin click on the WebChat approval card in Approval Mode."
     },
     "cua_driver_command": {
       "description": "cua-driver binary path (optional)",
@@ -55,11 +84,11 @@
     },
     "blocked_apps": {
       "description": "Blocked applications",
-      "hint": "Applications always blocked from AI control (such as password managers and System Settings)."
+      "hint": "Applications always blocked from AI control regardless of permission mode."
     },
     "preapproved_apps": {
       "description": "Pre-approved applications",
-      "hint": "Applications allowed without an interactive approval card."
+      "hint": "Applications allowed without prompting in Approval Mode."
     },
     "chat_language": {
       "description": "Chat reply language",

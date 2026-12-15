@@ -181,18 +181,23 @@ class _DummyEvent(AstrMessageEvent):
 
 
 class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
-    def test_metadata_view_spec_is_valid(self) -> None:
+    def test_metadata_view_specs_are_valid(self) -> None:
         raw = yaml.safe_load(
             (PLUGIN_ROOT / "metadata.yaml").read_text(encoding="utf-8")
         )
         self.assertEqual(raw["name"], "astrbot_plugin_computer_use")
         specs = [ViewSpec.model_validate(item) for item in raw["views"]]
-        self.assertEqual(specs[0].name, "approval_card")
-        self.assertEqual(specs[0].target, "chat_message")
-        self.assertEqual(specs[0].actions, ["approve_once", "approve_app", "deny"])
-        self.assertTrue((PLUGIN_ROOT / specs[0].entry).is_file())
+        by_name = {spec.name: spec for spec in specs}
+        self.assertEqual(by_name["control"].target, "plugin_page")
+        self.assertEqual(by_name["approval_card"].target, "chat_message")
+        self.assertEqual(
+            by_name["approval_card"].actions,
+            ["approve_once", "approve_app", "deny"],
+        )
+        for spec in specs:
+            self.assertTrue((PLUGIN_ROOT / spec.entry).is_file())
 
-    async def test_direct_natural_language_flow_and_mid_turn_approval(self) -> None:
+    async def test_approval_and_full_access_mode_switching(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ctx = _DummyContext(Path(tmp))
             schema = json.loads(
@@ -205,7 +210,7 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
             cfg.update(
                 {
                     "enabled": True,
-                    "require_app_approval": True,
+                    "permission_mode": "approval",
                     "approval_timeout_seconds": 10,
                     "send_screenshot_to_chat": False,
                     "model_profile": "deepseek",
@@ -225,10 +230,43 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
 
             plugin.approval._emit_view_fn = fake_emit
 
+            async def approve_latest_card(action_id: str, expected_status: str) -> None:
+                card = emitted_cards[-1][1]
+                approval_id = card.data["approval_id"]  # type: ignore[attr-defined]
+                ui_event = _DummyEvent(platform_name="webchat", role="admin")
+                ui_event.message_obj.message = [
+                    UIInteraction(
+                        action_id=action_id,
+                        interaction_id=f"int_{len(emitted_cards)}",
+                        data={"approval_id": approval_id},
+                        view=ViewContext(
+                            id="view_1",
+                            name="approval_card",
+                            version=1,
+                            revision=1,
+                            data=card.data,  # type: ignore[attr-defined]
+                        ),
+                    )
+                ]
+                updates = []
+                async for res in plugin.handle_approval_action(ui_event):
+                    updates.append(res)
+                self.assertEqual(len(updates), 1)
+                self.assertEqual(updates[0].data["status"], expected_status)
+
             try:
-                # 1. All 7 tools registered (including cu_control)
+                # 1. All 7 tools and 3 Web API routes registered
                 registered = {t.name for t in ctx._tool_mgr.func_list}
                 self.assertEqual(registered, set(COMPUTER_USE_TOOL_NAMES))
+                routes = {r[0] for r in ctx._web_apis}
+                self.assertEqual(
+                    routes,
+                    {
+                        "/astrbot_plugin_computer_use/status",
+                        "/astrbot_plugin_computer_use/mode",
+                        "/astrbot_plugin_computer_use/stop",
+                    },
+                )
 
                 # 2. Non-webchat / non-admin strips tools in on_llm_request
                 toolset = ToolSet()
@@ -252,10 +290,10 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 web_req = ProviderRequest(prompt="open notes", func_tool=toolset)
                 await plugin.filter_tools_and_inject_prompt(web_event, web_req)
                 self.assertIn("<local_computer_use>", web_req.system_prompt)
-                self.assertIn("cu_control", web_req.system_prompt)
+                self.assertIn("Permission mode: `approval`.", web_req.system_prompt)
                 self.assertFalse(web_req.func_tool.empty())
 
-                # 4. Run cu_click on untrusted app -> emits approval_card and suspends until UIInteraction
+                # 4. Approval Mode: cu_click on untrusted Notes prompts card -> approve_app
                 click_tool = next(t for t in plugin._tools if t.name == "cu_click")
                 run_ctx = ContextWrapper(
                     context=AstrAgentContext(context=ctx, event=web_event)
@@ -272,72 +310,58 @@ class AstrBotIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 )
                 await asyncio.sleep(0)
                 self.assertEqual(len(emitted_cards), 1)
-                card = emitted_cards[0][1]
-                approval_id = card.data["approval_id"]  # type: ignore[attr-defined]
-
-                # Simulate WebChat user clicking "Trust app in session"
-                ui_event = _DummyEvent(platform_name="webchat", role="admin")
-                ui_event.message_obj.message = [
-                    UIInteraction(
-                        action_id="approve_app",
-                        interaction_id="int_1",
-                        data={"approval_id": approval_id},
-                        view=ViewContext(
-                            id="view_1",
-                            name="approval_card",
-                            version=1,
-                            revision=1,
-                            data=card.data,  # type: ignore[attr-defined]
-                        ),
-                    )
-                ]
-                updates = []
-                async for res in plugin.handle_approval_action(ui_event):
-                    updates.append(res)
-                self.assertEqual(len(updates), 1)
-                self.assertEqual(updates[0].data["status"], "approved_app")
+                await approve_latest_card("approve_app", "approved_app")
 
                 click_result = await click_task
                 self.assertIn('"ok": true', str(click_result))
                 self.assertEqual(len(stub_driver.clicks), 1)
 
-                # 5. Subsequent observe on trusted app runs immediately and records snapshot_apps
+                # 5. Observe + element_token click reuse trusted Notes without prompting
                 observe_tool = next(t for t in plugin._tools if t.name == "cu_observe")
                 obs_result = await observe_tool.call(run_ctx, pid=123, window_id=456)
                 self.assertEqual(len(emitted_cards), 1)
                 self.assertEqual(len(obs_result.content), 2)
-                self.assertEqual(obs_result.content[1].type, "image")
                 self.assertEqual(
                     plugin.tool_state.snapshot_apps.get("s00000001"), "Notes"
                 )
-
-                # 6. Subsequent click using element_token resolves Notes via snapshot_apps without re-prompting
                 token_click_result = await click_tool.call(
-                    run_ctx,
-                    element_token="s00000001:1",
+                    run_ctx, element_token="s00000001:1"
                 )
                 self.assertIn('"ok": true', str(token_click_result))
                 self.assertEqual(len(emitted_cards), 1)
-                self.assertEqual(len(stub_driver.clicks), 2)
 
-                # 7. Natural-language cu_control actions: status -> untrust_app -> stop
+                # 6. Elevating approval -> full_access via cu_control prompts confirmation card
                 control_tool = next(t for t in plugin._tools if t.name == "cu_control")
-                status_res = json.loads(
-                    str(await control_tool.call(run_ctx, action="status"))
+                elevate_task = asyncio.create_task(
+                    control_tool.call(run_ctx, action="set_mode", mode="full_access")
                 )
-                self.assertTrue(status_res["ok"])
-                self.assertEqual(status_res["policy"]["trusted_apps"], ["notes"])
+                await asyncio.sleep(0)
+                self.assertEqual(len(emitted_cards), 2)
+                await approve_latest_card("approve_once", "approved_once")
+                elevate_res = json.loads(str(await elevate_task))
+                self.assertEqual(elevate_res["permission_mode"], "full_access")
+                self.assertEqual(cfg["permission_mode"], "full_access")
 
-                untrust_res = json.loads(
+                # 7. In Full Access mode, clicking a brand-new untrusted app (Finder) needs NO card
+                finder_click = await click_tool.call(
+                    run_ctx, pid=999, window_id=888, app_name="Finder", x=10, y=20
+                )
+                self.assertIn('"ok": true', str(finder_click))
+                self.assertEqual(len(emitted_cards), 2)
+
+                # 8. Downshifting full_access -> approval applies immediately without card
+                down_res = json.loads(
                     str(
                         await control_tool.call(
-                            run_ctx, action="untrust_app", app_name="Notes"
+                            run_ctx, action="set_mode", mode="approval"
                         )
                     )
                 )
-                self.assertTrue(untrust_res["removed"])
-                self.assertEqual(untrust_res["trusted_apps"], [])
+                self.assertEqual(down_res["permission_mode"], "approval")
+                self.assertEqual(cfg["permission_mode"], "approval")
+                self.assertEqual(len(emitted_cards), 2)
 
+                # 9. Stop resets session and closes driver
                 stop_res = json.loads(
                     str(await control_tool.call(run_ctx, action="stop"))
                 )

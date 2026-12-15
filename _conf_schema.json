@@ -5,17 +5,25 @@
     "default": false,
     "hint": "安全总开关（默认关闭）。开启后，WebChat 管理员即可直接用自然语言调用本机桌面控制。"
   },
+  "permission_mode": {
+    "description": "桌面权限模式",
+    "type": "string",
+    "default": "approval",
+    "options": [
+      "approval",
+      "full_access"
+    ],
+    "labels": [
+      "审批模式（按应用弹窗确认）",
+      "无审批模式（Full Access）"
+    ],
+    "hint": "审批模式下首次操控未信任应用会弹出 WebChat 确认卡片；无审批模式下跳过弹窗直接执行（仍受管理员身份与黑名单限制）。"
+  },
   "approval_timeout_seconds": {
     "description": "审批卡等待超时（秒）",
     "type": "int",
     "default": 60,
-    "hint": "在 WebChat 中弹出应用放权审批卡后，等待管理员点击确认的最长秒数。"
-  },
-  "require_app_approval": {
-    "description": "按应用弹窗放权",
-    "type": "bool",
-    "default": true,
-    "hint": "开启后，首次操控未信任应用或全局桌面时会在 WebChat 弹出交互式审批卡。"
+    "hint": "在审批模式下弹出应用放权审批卡后，等待管理员点击确认的最长秒数。"
   },
   "cua_driver_command": {
     "description": "cua-driver 可执行文件路径（可选）",
@@ -70,13 +78,13 @@
       "Bitwarden",
       "KeePassXC"
     ],
-    "hint": "绝对禁止 AI 操控的应用列表，不弹出审批直接拒绝。"
+    "hint": "绝对禁止 AI 操控的应用列表，无论处于何种权限模式均直接拒绝。"
   },
   "preapproved_apps": {
     "description": "预授权应用列表",
     "type": "list",
     "default": [],
-    "hint": "无需再次弹窗即可直接操控的应用名称列表。"
+    "hint": "审批模式下无需再次弹窗即可直接操控的应用名称列表。"
   },
   "chat_language": {
     "description": "聊天回复语言",
