@@ -39,6 +39,8 @@ from .messages import t
 from .model_profile import GENERIC_PROFILE, PROFILE_KEY, ModelProfile
 from .policy import PolicyEngine, normalize_app_name
 
+_PAGE_CAPTURES_KEY = "astrbot_plugin_computer_use.page_captures"
+
 _ACTION_SCOPE = {
     "type": "string",
     "enum": ["window", "desktop"],
@@ -64,6 +66,14 @@ COMPUTER_USE_TOOL_NAMES = frozenset(
         "cu_window_action",
     }
 )
+
+
+@dataclass(repr=False)
+class _PageCaptures:
+    """Hold this message's screenshots without logging their URLs or image data."""
+
+    images: dict[str, ScaledImage] = field(default_factory=dict)
+    sent: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -732,7 +742,7 @@ class CuObserveTool(FunctionTool):
                 },
                 "send_to_chat": {
                     "type": "boolean",
-                    "description": "Deliver the requested screenshot directly to this chat. Returns a receipt instead of the image. Leave off for intermediate observations.",
+                    "description": "Send the screenshot to this chat and return only a receipt. For a screenshot alone, set true immediately. For analysis too, inspect first and send the same URL last.",
                     "default": False,
                 },
                 "pid": {"type": "integer", "description": "Target process ID."},
@@ -788,6 +798,7 @@ class CuObserveTool(FunctionTool):
             page = urlsplit(url)
             if page.scheme not in {"http", "https"} or not page.hostname:
                 return "error: Web screenshots require an HTTP or HTTPS URL."
+            url = page._replace(path=page.path or "/").geturl()
             scope = "webpage"
             app_name = "Google Chrome"
             args = {"web_host": page.hostname, "send_to_chat": send_to_chat}
@@ -819,8 +830,9 @@ class CuObserveTool(FunctionTool):
         if err:
             return err
 
-        umo = context.context.event.unified_msg_origin
-        profile = self.state.profile_for(context.context.event)
+        event = context.context.event
+        umo = event.unified_msg_origin
+        profile = self.state.profile_for(event)
         settings = (
             self.state.context_getter().get_config(umo=umo).get("provider_settings", {})
         )
@@ -828,7 +840,7 @@ class CuObserveTool(FunctionTool):
             settings.get("image_compress_options", {}).get("max_size")
         )
         max_edge = min(limit, profile.screenshot_max_edge)
-        actor = str(context.context.event.get_sender_id() or "unknown")
+        actor = str(event.get_sender_id() or "unknown")
         started = time.monotonic()
 
         summary: dict[str, Any] = {
@@ -839,10 +851,16 @@ class CuObserveTool(FunctionTool):
             "image_size": None,
         }
         try:
+            raw_image = None
+            scaled: ScaledImage | None = None
             if url is not None:
-                raw_image = await self.state.driver.capture_webpage(
-                    url=url, temp_dir=Path(get_astrbot_temp_path())
-                )
+                pages = event.get_extra(_PAGE_CAPTURES_KEY) or _PageCaptures()
+                if send_to_chat or url in pages.sent:
+                    scaled = pages.images.get(url)
+                if scaled is None:
+                    raw_image = await self.state.driver.capture_webpage(
+                        url=url, temp_dir=Path(get_astrbot_temp_path())
+                    )
             else:
                 # The driver resolves "latest" across sessions even with distinct session IDs.
                 if since == "latest":
@@ -905,7 +923,6 @@ class CuObserveTool(FunctionTool):
                     or resp.get("text", ""),
                 )
 
-            scaled: ScaledImage | None = None
             if raw_image:
                 scaled = await asyncio.to_thread(
                     prepare_screenshot,
@@ -913,11 +930,10 @@ class CuObserveTool(FunctionTool):
                     max_edge=max_edge,
                     max_bytes=MODEL_IMAGE_MAX_BYTES,
                 )
-                summary["image_size"] = {
-                    "width": scaled.geometry.width,
-                    "height": scaled.geometry.height,
-                }
-                if url is None:
+                if url is not None:
+                    pages.images[url] = scaled
+                    event.set_extra(_PAGE_CAPTURES_KEY, pages)
+                else:
                     key = (
                         f"{umo}:desktop"
                         if scope == "desktop"
@@ -927,10 +943,18 @@ class CuObserveTool(FunctionTool):
                         "scaled": scaled.geometry,
                         "capture_id": structured.get("capture_id"),
                     }
+            if scaled is not None:
+                summary["image_size"] = {
+                    "width": scaled.geometry.width,
+                    "height": scaled.geometry.height,
+                }
                 if send_to_chat and context.context.send_to_user:
-                    await context.context.event.send(
-                        MessageChain().base64_image(scaled.base64_data)
-                    )
+                    if url is None or url not in pages.sent:
+                        await event.send(
+                            MessageChain().base64_image(scaled.base64_data)
+                        )
+                        if url is not None:
+                            pages.sent.add(url)
                     summary["sent_to_chat"] = True
 
             content: list[ContentBlock] = [
@@ -957,9 +981,7 @@ class CuObserveTool(FunctionTool):
             return mcp.types.CallToolResult(content=content)
         except (DriverError, OSError, RuntimeError, ValueError, TypeError) as exc:
             logger.warning("cu_observe failed: %s", exc)
-            err_msg = await _format_and_emit_driver_error(
-                self.state, context.context.event, exc
-            )
+            err_msg = await _format_and_emit_driver_error(self.state, event, exc)
             self.state.audit.record(
                 phase="error",
                 umo=umo,

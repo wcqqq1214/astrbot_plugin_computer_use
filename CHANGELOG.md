@@ -6,11 +6,13 @@
 - 按本轮模型 ID 自动确定截图上限和坐标模式，按实际图片尺寸定位。工具提示跟随会话语言，Full Access 隐藏应用审批设置。
 - macOS 支持在无窗口 Chrome 中截取公开网页。前台输入、整屏输入和操作已有浏览器窗口均需逐次确认。
 - 移除截图预览开关。用户要求收图时直接发送一张图片，避免重复转发和显示图片文件标记。
+- 为网页脚本预留加载时间。同一轮按网址发送模型看到的截图，避免重新加载导致图片与回答不一致。
 - 审批卡显示组合键、输入位置、滚动单位和拖拽起止坐标，超时后禁用操作。
 - Share desktop instructions across models and leave model selection, retries and fallback to AstrBot.
 - Detect screenshot limits and coordinates from the model ID each turn and map clicks using the delivered image size. Use the session locale and hide approval settings in Full Access.
 - Capture public pages in headless Chrome on macOS. Confirm foreground, desktop-wide and existing browser input for each action.
 - Remove the screenshot preview setting. Deliver requested screenshots directly to WebChat once, without duplicate relays or visible image markers.
+- Allow page scripts to run before capture and send the image the model saw for each URL in the current turn.
 - Show modifiers, typing positions, scroll units and drag endpoints on approval cards. Disable expired requests.
 
 ## [v0.1.0] - 2026-12-15

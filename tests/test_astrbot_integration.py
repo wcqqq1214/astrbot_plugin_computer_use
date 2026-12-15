@@ -86,7 +86,9 @@ class _StubDriver:
 
     async def capture_webpage(self, *, url, temp_dir) -> bytes:
         self.page_urls.append(url)
-        return self.image_bytes
+        buf = io.BytesIO()
+        Image.new("RGB", (80, 60), color=(len(self.page_urls), 0, 0)).save(buf, "PNG")
+        return buf.getvalue()
 
     async def observe(self, **kwargs) -> dict:
         self.snapshot_id += 1
@@ -596,19 +598,66 @@ class DesktopTurnTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.event.sent)
 
         url = "https://example.org/"
+        page = await observe.call(self.run_ctx, url="https://example.org")
+        other_url = "https://example.org/other"
+        await observe.call(self.run_ctx, url=other_url)
+        self.assertFalse(self.event.sent)
         delivered = await observe.call(self.run_ctx, url=url, send_to_chat=True)
         self.assertTrue(json.loads(delivered.content[0].text)["sent_to_chat"])
         self.assertEqual([part.type for part in delivered.content], ["text"])
         self.assertEqual(len(self.event.sent), 1)
         (image,) = self.event.sent[0].chain
-        self.assertEqual(await image.convert_to_base64(), preview.content[1].data)
-        self.assertEqual(driver.page_urls, [url])
+        self.assertEqual(await image.convert_to_base64(), page.content[1].data)
+        self.assertEqual(driver.page_urls, [url, other_url])
         self.assertEqual(driver.snapshot_id, 1)
 
         self.plugin.config["blocked_apps"] = ["Google Chrome"]
         blocked = await observe.call(self.run_ctx, url=url, send_to_chat=True)
         self.assertTrue(blocked.startswith("error:"))
-        self.assertEqual(driver.page_urls, [url])
+        self.assertEqual(driver.page_urls, [url, other_url])
+
+    async def test_delivered_page_is_reused_only_until_the_next_message(self) -> None:
+        driver = _StubDriver()
+        self.plugin.tool_state.driver = driver
+        observe = self.tools["cu_observe"]
+        url = "https://example.org/"
+        await observe.call(self.run_ctx, url=url, send_to_chat=True)
+        observed = await observe.call(self.run_ctx, url=url)
+        (sent,) = self.event.sent[0].chain
+        self.assertEqual(observed.content[1].data, await sent.convert_to_base64())
+        await observe.call(self.run_ctx, url=url, send_to_chat=True)
+        self.assertEqual(len(self.event.sent), 1)
+
+        next_message = _DummyEvent()
+        next_run = ContextWrapper(
+            context=AstrAgentContext(context=self.ctx, event=next_message)
+        )
+        await observe.call(next_run, url=url, send_to_chat=True)
+        self.assertEqual(len(next_message.sent), 1)
+        self.assertEqual(driver.page_urls, [url, url])
+
+    @unittest.skipUnless(
+        Path("/Applications/Google Chrome.app").is_dir(), "Requires Chrome on macOS"
+    )
+    async def test_webpage_capture_includes_delayed_content(self) -> None:
+        async def page(reader, writer):
+            if await reader.read(4096):
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                    b"<body style='background:red'><script>"
+                    b"setTimeout(() => document.body.style.background = 'lime', 1600)"
+                    b"</script></body>"
+                )
+            writer.close()
+
+        async with await asyncio.start_server(page, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            result = await self.tools["cu_observe"].call(
+                self.run_ctx, url=f"http://127.0.0.1:{port}/"
+            )
+        with Image.open(io.BytesIO(base64.b64decode(result.content[1].data))) as img:
+            red, green, _ = img.convert("RGB").getpixel((50, 50))
+            self.assertGreater(green, red)
 
     async def test_visible_input_requires_one_time_consent_even_in_full_access(
         self,

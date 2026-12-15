@@ -374,6 +374,7 @@ class CuaDriver:
                 "--no-default-browser-check",
                 f"--user-data-dir={tmp}/profile",
                 "--window-size=1440,900",
+                "--virtual-time-budget=5000",
                 "--timeout=12000",
                 f"--screenshot={output}",
                 url,

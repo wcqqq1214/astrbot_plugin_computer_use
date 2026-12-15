@@ -36,12 +36,14 @@ _PROFILES = {
 
 _WORKFLOW = (
     "For local desktop tasks, wait for each tool result before choosing the next action. "
-    "To view or capture a public page, call `cu_observe(url=...)` directly with its HTTP(S) URL. "
-    "This uses a fresh headless browser without logins. Never switch tabs to take a web screenshot. "
+    "Use a public HTTP(S) URL for a fresh headless capture without logins. Never switch tabs for a screenshot. "
+    "For 'open a site and send a screenshot' alone, call `cu_observe(url=..., send_to_chat=true)` once. Skip the preview. "
+    "If the user also asks about page content, first read it with `cu_observe(url=...)` and send_to_chat=false. "
+    "Finish with the same URL and send_to_chat=true to send the exact image you read. "
     "For an app or an already open page, start with `cu_list_windows` (filter by app if known), "
     "then use `cu_observe` with both pid and window_id. "
-    "Only set send_to_chat=true when the user asks to receive a screenshot. "
-    "For a screenshot-only request, call cu_observe once. On sent_to_chat=true, confirm delivery and stop. "
+    "Only set send_to_chat=true as the final step when the user requests a screenshot. "
+    "On sent_to_chat=true, confirm delivery without resending or guessing unseen content. "
     "Never relay cached observations via send_message_to_user or print their paths. "
     "Prefer `element_token` from the latest tree (snapshot_id:row, e.g. s00000001:12) "
     'with delivery_mode="background" for `cu_click` and `cu_type`. '

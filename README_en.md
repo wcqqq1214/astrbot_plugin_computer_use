@@ -124,13 +124,15 @@ Check `cua-driver permissions status --json`. If `accessibility` or `screen_reco
 
 ### Can I get a screenshot without changing my active tab?
 
-For a public webpage, name the site or give its URL. The plugin uses `cu_observe(url=...)` to open the HTTP(S) page in headless Chrome. Chrome starts with a fresh profile and the plugin removes it after capture. To capture a page that requires your login, ask for the already open window.
+For a public webpage, name the site or give its URL. The plugin uses `cu_observe(url=...)` to open the HTTP(S) page in headless Chrome with a fresh profile. It allows five seconds of virtual time for page scripts and removes the profile after capture. For pages that require a login or take longer to load, ask for a screenshot of an existing window once the page is ready.
 
 `delivery_mode="background"` sends input to the target window. Sending ⌘T still switches that window to a new tab. The plugin requests one-time confirmation for input to Chrome, Safari, Firefox, Edge, Brave, Chromium, Arc and ego lite.
 
 ### Which screenshots appear in chat?
 
 Ordinary observations return images to the model only. When you request a screenshot, the assistant sets `send_to_chat=true` on its final `cu_observe` call. The plugin sends one image directly to the current WebChat conversation and returns a delivery status to the model.
+
+If you ask the assistant to read and send a page, the plugin sends the last image it saw for that URL, even if it looked at other pages in between. It sends each URL's screenshot once per message. A new message starts with a fresh capture.
 
 ## Security and disclaimer
 
