@@ -4,10 +4,14 @@
     "short_desc": "Safely control your local desktop in WebChat via natural language and cua-driver.",
     "desc": "Control your local desktop from WebChat with per-app approvals and automatic model detection."
   },
-  "pages": {
+  "views": {
     "control": {
       "title": "Desktop Control",
       "description": "Switch between Approval Mode and Full Access mode, inspect driver status, and view audit logs."
+    },
+    "approval_card": {
+      "title": "Computer Use Approval",
+      "description": "Approve or deny a desktop action for an application."
     },
     "error_card": {
       "title": "Computer Use Setup",

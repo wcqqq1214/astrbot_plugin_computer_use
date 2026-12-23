@@ -4,10 +4,14 @@
     "short_desc": "通过 cua-driver 在 WebChat 中用自然语言安全操控本机桌面。",
     "desc": "在 WebChat 中用自然语言操控本机桌面，支持按应用审批，自动识别当前会话的模型。"
   },
-  "pages": {
+  "views": {
     "control": {
       "title": "桌面控制",
       "description": "切换审批模式与 Full Access，查看驱动状态与审计记录。"
+    },
+    "approval_card": {
+      "title": "桌面操作审批",
+      "description": "批准或拒绝目标应用的桌面操作。"
     },
     "error_card": {
       "title": "桌面控制配置提示",
