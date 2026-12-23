@@ -5,13 +5,15 @@ desc: 在 WebChat 中用自然语言操控本机桌面，支持按应用审批�
 version: 0.1.0
 author: wcqqq1214
 repo: https://github.com/wcqqq1214/astrbot_plugin_computer_use
-category: agent
+category: productivity
 tags:
   - computer-use
   - cua-driver
   - webchat
   - desktop
   - mcp
+support_platforms:
+  - webchat
 astrbot_version: ">=4.30.0"
 views:
   - name: control

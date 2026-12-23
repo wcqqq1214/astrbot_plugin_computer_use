@@ -10,8 +10,8 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.interactive_ui import ViewResult
 from astrbot.api.provider import ProviderRequest
-from astrbot.api.star import Context, Star, register
-from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
+from astrbot.api.star import Context, Star
+from astrbot.api.util import get_astrbot_plugin_data_path
 
 from .src.approval import ApprovalManager
 from .src.audit import AuditLogger
@@ -34,12 +34,6 @@ from .src.web_api import register_routes
 __all__ = ["ComputerUsePlugin"]
 
 
-@register(
-    "astrbot_plugin_computer_use",
-    "wcqqq1214",
-    "通过 cua-driver 在 WebChat 中用自然语言安全操控本机桌面。",
-    "0.1.0",
-)
 class ComputerUsePlugin(Star):
     """Bridge local desktop Computer Use via cua-driver with approval & full-access modes."""
 
